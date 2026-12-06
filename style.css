@@ -219,3 +219,10 @@ select.status option { background: #fff; color: #000; }
 .hscroll.dropzone { border: 2px dashed transparent; border-radius: 12px; padding: 6px; transition: border-color .15s, background .15s; }
 .hscroll.dropzone.active { border-color: var(--line); }
 .dropzone.dragover { border-color: var(--accent) !important; background: var(--accent-soft); }
+
+/* ---- 編輯／複製按鈕、剛儲存的那筆 ---- */
+.ops-btns { display: inline-flex; gap: 6px; }
+.ptable td.ops { white-space: nowrap; }
+@keyframes flash { 0%, 40% { background: #fff3c4; } 100% { background: transparent; } }
+.prow.flash td { animation: flash 2.2s ease-out; }
+@media (max-width: 700px) { .prow.flash { animation: flash 2.2s ease-out; } }

@@ -149,6 +149,7 @@ const state = {
   modalDirty: false,  // 彈出視窗有沒有未儲存的修改
   modalOpen: false,
   modalPaste: null,   // 彈出視窗裡可貼上圖片的欄位
+  flashId: null,      // 剛儲存的購買紀錄（畫面上閃一下）
   filter: { status: '', trade_type: '', buyer: '' },
   showFilter: false,
   sortMode: store.get('ctd_sort', 'group')
@@ -188,12 +189,26 @@ async function route(silent) {
   const m = state.data.members.find(x => x.code === me.code);
   if (!m) { me = null; store.del('ctd_user'); return renderLogin('找不到這個編號，可能已被刪除'); }
   me = m;
-  const y = window.scrollY;
   await render();
-  if (silent) window.scrollTo(0, y);
 }
 
+// 重新畫面時，保留原本捲動的位置（整頁上下、圖片區和表格的左右）
 function render() {
+  const y = window.scrollY, xs = {};
+  document.querySelectorAll('[data-sk]').forEach(el => { xs[el.dataset.sk] = el.scrollLeft; });
+  const r = renderPage();
+  window.scrollTo(0, y);
+  document.querySelectorAll('[data-sk]').forEach(el => { if (xs[el.dataset.sk]) el.scrollLeft = xs[el.dataset.sk]; });
+  // 剛儲存的那筆購買紀錄：閃一下提示，並確保看得到
+  if (state.flashId) {
+    const row = document.querySelector(`.prow[data-pid="${state.flashId}"]`);
+    if (row) { row.classList.add('flash'); row.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    state.flashId = null;
+  }
+  return r;
+}
+
+function renderPage() {
   const { name, arg } = parseRoute();
   if (name === 'game') return renderGame(Number(arg));
   if (name === 'activity') return renderActivity(Number(arg));
@@ -286,7 +301,7 @@ function reminderBar(list, { onActivity }) {
   const vis = list.filter(r => daysFrom(r.date) >= -7).slice(0, 40);   // 過期 7 天以上就不放在提醒列
   return `<section class="rem-bar">
     <div class="rem-label">提醒項目</div>
-    <div class="rem-chips">${vis.length ? vis.map(r => remChip(r, !onActivity)).join('') : '<span class="muted">目前沒有提醒</span>'}</div>
+    <div class="rem-chips" data-sk="rem">${vis.length ? vis.map(r => remChip(r, !onActivity)).join('') : '<span class="muted">目前沒有提醒</span>'}</div>
     ${onActivity ? '<button class="rem-plus" data-act="addRem" title="新增提醒">＋</button>'
                  : '<a class="rem-plus" href="#/reminders" title="依時間查看全部提醒">全部</a>'}
   </section>`;
@@ -370,7 +385,7 @@ function renderActivity(id) {
 }
 
 function gallery(field, urls, E) {
-  return `<div class="hscroll ${E ? 'dropzone' : ''}" ${E ? `data-gallery="${field}"` : ''}>
+  return `<div class="hscroll ${E ? 'dropzone' : ''}" data-sk="${field}" ${E ? `data-gallery="${field}"` : ''}>
     ${urls.map((u, i) => `<div class="thumb"><img src="${esc(u)}" data-zoom alt="商品圖片" loading="lazy">
       ${E ? `<button class="rm" data-act="rmImg" data-field="${field}" data-i="${i}" aria-label="移除">×</button>` : ''}</div>`).join('')}
     ${E ? `<label class="thumb add">＋ 新增圖片<small>可拖曳圖片進來<br>或點一下這區後按 Ctrl+V 貼上</small><input type="file" accept="image/*" multiple hidden data-addimg="${field}"></label>` : ''}
@@ -405,7 +420,7 @@ function purchaseSection(a) {
       ${hasFilter ? '<button class="btn small" data-act="clearFilter">清除篩選</button>' : ''}
     </div>` : ''}
     ${!all.length ? empty('還沒有購買紀錄，按「新增紀錄」開始吧！') : !list.length ? empty('沒有符合篩選條件的紀錄') : `
-    <div class="table-wrap"><table class="ptable">
+    <div class="table-wrap" data-sk="ptable"><table class="ptable">
       <thead><tr><th>狀態</th><th>類型</th><th>購買者</th><th>代購商</th><th>品項</th><th>總金額</th><th>付款時間</th><th>預計交貨</th><th>原貼文截圖</th><th>備註</th><th></th></tr></thead>
       <tbody>${sections.map(s => (s.title ? `<tr class="group-row ${s.pinned ? 'pinned' : ''}"><td colspan="11">${s.pinned ? '📌 ' : ''}${esc(s.title)} <small>${s.rows.length} 筆</small>
         ${s.deletable ? `<button class="linkbtn" data-act="delGroup" data-name="${esc(s.title)}">刪除群組</button>` : ''}</td></tr>` : '') + s.rows.map(rowHTML).join('')).join('')}
@@ -452,7 +467,7 @@ function rowHTML(p) {
   const agent = p.agent ? (p.agent_url ? `<a href="${esc(safeUrl(p.agent_url))}" target="_blank" rel="noopener">${esc(p.agent)} ↗</a>` : esc(p.agent)) : '<span class="muted">—</span>';
   const amt = !hasAmt ? '<span class="muted">—</span>'
     : p.amount_note ? `<span class="amt" data-act="amt" tabindex="0">${money(p.amount)} <i>ⓘ</i><span class="tip">${esc(p.amount_note)}</span></span>` : money(p.amount);
-  return `<tr class="prow">
+  return `<tr class="prow" data-pid="${p.id}">
     <td data-label="狀態"><select class="status s-${c}" data-change="status" data-id="${p.id}" aria-label="狀態">${STATUSES.map(s => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
     <td data-label="類型">${esc(p.trade_type || '—')}</td>
     <td data-label="購買者">${esc(p.buyer || '—')}</td>
@@ -463,7 +478,7 @@ function rowHTML(p) {
     <td data-label="預計交貨">${p.delivery_date ? fmtDateY(p.delivery_date) : '—'}</td>
     <td data-label="原貼文截圖">${p.screenshot ? `<img class="shot" src="${esc(p.screenshot)}" data-zoom alt="原貼文截圖" loading="lazy">` : '—'}</td>
     <td data-label="備註" class="note">${esc(p.note || '')}</td>
-    <td class="ops"><button class="btn small" data-act="editPurchase" data-id="${p.id}">編輯</button></td>
+    <td class="ops"><span class="ops-btns"><button class="btn small" data-act="editPurchase" data-id="${p.id}">編輯</button><button class="btn small" data-act="copyPurchase" data-id="${p.id}" title="複製這筆，改一下再存">複製</button></span></td>
   </tr>`;
 }
 
@@ -649,15 +664,16 @@ function itemForm(kind, item, gameId) {
   });
 }
 
-function purchaseForm(p, activityId) {
+// p = 要編輯的紀錄；template = 要複製的紀錄（會變成一筆新的）
+function purchaseForm(p, activityId, template) {
   const a = byId('activities', activityId);
-  const v = p || { status: '未喊單', trade_type: '收', buyer: me.name };
+  const v = p || template || { status: '未喊單', trade_type: '收', buyer: me.name };
   const opt = (arr, val, first) => (first !== undefined ? `<option value="">${first}</option>` : '') + arr.map(o => `<option ${o === val ? 'selected' : ''}>${esc(o)}</option>`).join('');
   const names = state.data.members.map(m => m.name);
   if (v.buyer && !names.includes(v.buyer)) names.push(v.buyer);
   let getShot;
   openModal({
-    title: p ? '編輯購買紀錄' : '新增購買紀錄',
+    title: p ? '編輯購買紀錄' : template ? '複製購買紀錄（改好後按儲存）' : '新增購買紀錄',
     body: `<div class="form-grid">
       <label>狀態<select name="status">${opt(STATUSES, v.status)}</select></label>
       <label>類型<select name="trade_type">${opt(TRADE_TYPES, v.trade_type)}</select></label>
@@ -686,8 +702,11 @@ function purchaseForm(p, activityId) {
       };
       row.screenshot = await getShot();
       const what = `${a.name}／${row.item || '未填品項'}`;
-      if (p) await act(`修改購買紀錄：${what}`, () => db.update('purchases', p.id, row));
-      else await act(`新增購買紀錄：${what}`, () => db.insert('purchases', { ...row, activity_id: a.id }));
+      if (p) { await act(`修改購買紀錄：${what}`, () => db.update('purchases', p.id, row)); state.flashId = p.id; }
+      else {
+        const created = await act(`${template ? '複製' : '新增'}購買紀錄：${what}`, () => db.insert('purchases', { ...row, activity_id: a.id }));
+        state.flashId = created?.id;
+      }
       toast('已儲存');
     },
     onDelete: p ? () => act(`刪除購買紀錄：${a.name}／${p.item || '未填品項'}`, () => db.remove('purchases', p.id)) : null
@@ -796,6 +815,12 @@ const H = {
 
   addPurchase: () => purchaseForm(null, Number(parseRoute().arg)),
   editPurchase: t => { const p = byId('purchases', +t.dataset.id); purchaseForm(p, p.activity_id); },
+  copyPurchase: t => {
+    const p = byId('purchases', +t.dataset.id);
+    purchaseForm(null, p.activity_id, p);
+    // 游標直接放在「品項」，方便改
+    setTimeout(() => { const i = document.querySelector('.modal input[name=item]'); if (i) { i.focus(); i.select(); } }, 80);
+  },
   toggleFilter() { state.showFilter = !state.showFilter; render(); },
   clearFilter() { state.filter = { status: '', trade_type: '', buyer: '' }; render(); },
   amt(t) {
@@ -876,7 +901,10 @@ async function addImageFiles(field, files) {
   toast(`上傳中（${files.length} 張）…`);
   try {
     for (const f of files) { const url = await db.upload(f); state.draft[field] = [...(state.draft[field] || []), url]; }
-    state.pageDirty = true; render(); toast('上傳完成，記得按「儲存」');
+    state.pageDirty = true; render();
+    // 停在最後面（「新增圖片」的位置），方便繼續加下一張
+    const z = document.querySelector(`[data-sk="${field}"]`); if (z) z.scrollLeft = z.scrollWidth;
+    toast('上傳完成，記得按「儲存」');
   } catch (e) { toast('上傳失敗：' + e.message, true); render(); }
 }
 
