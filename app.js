@@ -148,6 +148,7 @@ const state = {
   pageDirty: false,   // 頁面有沒有未儲存的修改
   modalDirty: false,  // 彈出視窗有沒有未儲存的修改
   modalOpen: false,
+  modalPaste: null,   // 彈出視窗裡可貼上圖片的欄位
   filter: { status: '', trade_type: '', buyer: '' },
   showFilter: false,
   sortMode: store.get('ctd_sort', 'group')
@@ -369,10 +370,10 @@ function renderActivity(id) {
 }
 
 function gallery(field, urls, E) {
-  return `<div class="hscroll">
+  return `<div class="hscroll ${E ? 'dropzone' : ''}" ${E ? `data-gallery="${field}"` : ''}>
     ${urls.map((u, i) => `<div class="thumb"><img src="${esc(u)}" data-zoom alt="商品圖片" loading="lazy">
       ${E ? `<button class="rm" data-act="rmImg" data-field="${field}" data-i="${i}" aria-label="移除">×</button>` : ''}</div>`).join('')}
-    ${E ? `<label class="thumb add">＋ 新增圖片<input type="file" accept="image/*" multiple hidden data-addimg="${field}"></label>` : ''}
+    ${E ? `<label class="thumb add">＋ 新增圖片<small>可拖曳圖片進來<br>或點一下這區後按 Ctrl+V 貼上</small><input type="file" accept="image/*" multiple hidden data-addimg="${field}"></label>` : ''}
     ${!urls.length && !E ? '<p class="muted">還沒有圖片，按「編輯頁面」新增</p>' : ''}
   </div>`;
 }
@@ -551,7 +552,7 @@ function openModal({ title, body, saveText = '儲存', onSave, onMount, onDelete
     <div class="modal-foot">${onDelete ? '<button type="button" class="btn danger" data-del>刪除</button>' : ''}<span class="sp"></span>
       <button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">${saveText}</button></div>
   </form></div>`;
-  state.modalOpen = true; state.modalDirty = false;
+  state.modalOpen = true; state.modalDirty = false; state.modalPaste = null;
   const form = root.querySelector('form');
   form.addEventListener('input', () => { state.modalDirty = true; });
   form.addEventListener('change', () => { state.modalDirty = true; });
@@ -576,7 +577,7 @@ function openModal({ title, body, saveText = '儲存', onSave, onMount, onDelete
   if (onMount) onMount(form);
   if (matchMedia('(hover:hover)').matches) setTimeout(() => form.querySelector('input:not([type=file]):not([type=checkbox]),textarea')?.focus(), 50);
 }
-function closeModalNow() { document.getElementById('modal-root').innerHTML = ''; state.modalOpen = false; state.modalDirty = false; modalCloser = null; }
+function closeModalNow() { document.getElementById('modal-root').innerHTML = ''; state.modalPaste = null; state.modalOpen = false; state.modalDirty = false; modalCloser = null; }
 
 function confirmBox(msg, okText = '確定', cancelText = '取消', danger = false) {
   return new Promise(res => {
@@ -606,14 +607,19 @@ function showLightbox(src) {
 // 圖片欄位（彈出視窗用）：選圖時先預覽，按「儲存」才上傳
 function imageFieldHTML(label, url) {
   return `<div class="field img-field"><span>${label}</span>
-    <div class="img-box">${url ? `<img src="${esc(url)}" alt="">` : '<em>尚未選擇圖片</em>'}</div>
+    <div class="img-box dropzone">${url ? `<img src="${esc(url)}" alt="">` : '<em>尚未選擇圖片<br><small>可拖曳圖片進來，或按 Ctrl+V 貼上</small></em>'}</div>
     <div class="row"><label class="btn small file-btn">選擇圖片<input type="file" accept="image/*" hidden></label>
     <button type="button" class="btn small" data-rm>移除圖片</button></div></div>`;
 }
 function bindImageField(fieldEl, url) {
   let file = null, current = url || '';
   const box = fieldEl.querySelector('.img-box'), input = fieldEl.querySelector('input[type=file]');
-  input.addEventListener('change', () => { file = input.files[0] || null; if (file) box.innerHTML = `<img src="${URL.createObjectURL(file)}" alt="">`; });
+  const setFile = f => { file = f; box.innerHTML = `<img src="${URL.createObjectURL(f)}" alt="">`; state.modalDirty = true; };
+  input.addEventListener('change', () => { if (input.files[0]) setFile(input.files[0]); });
+  // 拖曳圖片到框框裡
+  box.addEventListener('drop', e => { const f = imageFilesFrom(e.dataTransfer)[0]; if (f) { e.preventDefault(); setFile(f); } });
+  // Ctrl+V 貼上：整個彈出視窗都可以貼
+  state.modalPaste = setFile;
   fieldEl.querySelector('[data-rm]').addEventListener('click', () => { file = null; current = ''; input.value = ''; box.innerHTML = '<em>尚未選擇圖片</em>'; state.modalDirty = true; });
   return async () => file ? await db.upload(file) : current;
 }
@@ -855,9 +861,18 @@ const C = {
   filter(el) { state.filter[el.dataset.key] = el.value; render(); }
 };
 
-async function addImages(input) {
-  const field = input.dataset.addimg, files = [...input.files];
-  if (!files.length) return;
+function addImages(input) { addImageFiles(input.dataset.addimg, [...input.files]); }
+
+// 從拖曳或剪貼簿取出圖片檔
+function imageFilesFrom(dt) {
+  if (!dt) return [];
+  let files = [...(dt.files || [])];
+  if (!files.length && dt.items) files = [...dt.items].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
+  return files.filter(f => f.type.startsWith('image/'));
+}
+
+async function addImageFiles(field, files) {
+  if (!files.length || !state.draft) return;
   toast(`上傳中（${files.length} 張）…`);
   try {
     for (const f of files) { const url = await db.upload(f); state.draft[field] = [...(state.draft[field] || []), url]; }
@@ -907,6 +922,48 @@ document.addEventListener('click', e => {
   if (img) { showLightbox(img.src); return; }
   if (!e.target.closest('.amt')) document.querySelectorAll('.amt.open').forEach(x => x.classList.remove('open'));
 });
+// 拖曳圖片：在可放圖片的區域顯示外框
+let activeGallery = null;   // 最後點過、或滑鼠停留的圖片區（貼上時放這裡）
+document.addEventListener('dragover', e => {
+  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+  e.preventDefault();   // 避免瀏覽器直接打開圖片
+  document.querySelectorAll('.dropzone.dragover').forEach(z => z.classList.remove('dragover'));
+  e.target.closest?.('.dropzone')?.classList.add('dragover');
+});
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.querySelectorAll('.dragover').forEach(z => z.classList.remove('dragover')); });
+document.addEventListener('drop', e => {
+  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+  e.preventDefault();
+  document.querySelectorAll('.dragover').forEach(z => z.classList.remove('dragover'));
+  const zone = e.target.closest?.('[data-gallery]');
+  if (zone && !state.modalOpen) {
+    const files = imageFilesFrom(e.dataTransfer);
+    if (files.length) addImageFiles(zone.dataset.gallery, files); else toast('只能放圖片檔', true);
+  }
+});
+app.addEventListener('mouseover', e => { const z = e.target.closest('[data-gallery]'); if (z) setActiveGallery(z.dataset.gallery); });
+app.addEventListener('pointerdown', e => { const z = e.target.closest('[data-gallery]'); if (z) setActiveGallery(z.dataset.gallery); });
+function setActiveGallery(field) {
+  activeGallery = field;
+  document.querySelectorAll('[data-gallery]').forEach(z => z.classList.toggle('active', z.dataset.gallery === field));
+}
+// Ctrl+V 貼上圖片
+document.addEventListener('paste', e => {
+  const files = imageFilesFrom(e.clipboardData);
+  if (!files.length) return;          // 貼的是文字就照一般方式處理
+  if (state.modalOpen) {
+    if (state.modalPaste) { e.preventDefault(); state.modalPaste(files[0]); toast('已貼上圖片'); }
+    return;
+  }
+  if (state.editMode && state.draft) {
+    e.preventDefault();
+    if (!activeGallery || !document.querySelector(`[data-gallery="${activeGallery}"]`)) return toast('請先點一下要放圖片的區域，再按 Ctrl+V', true);
+    addImageFiles(activeGallery, files);
+  } else if (parseRoute().name === 'activity') {
+    toast('要新增圖片，請先按「編輯頁面」', true);
+  }
+});
+
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   const lb = $('.lightbox'); if (lb) return lb.remove();

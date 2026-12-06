@@ -211,3 +211,11 @@ select.status option { background: #fff; color: #000; }
   .overlay:not(.top) .modal { max-height: 92vh; border-radius: 16px 16px 0 0; width: 100%; border-bottom: 0; }
   .modal label.check { padding-bottom: 12px; }
 }
+
+/* ---- 拖曳／貼上圖片 ---- */
+.thumb.add { text-align: center; padding: 10px; line-height: 1.6; }
+.thumb.add small { display: block; font-size: 12px; margin-top: 4px; }
+.img-box em small { font-size: 12px; }
+.hscroll.dropzone { border: 2px dashed transparent; border-radius: 12px; padding: 6px; transition: border-color .15s, background .15s; }
+.hscroll.dropzone.active { border-color: var(--line); }
+.dropzone.dragover { border-color: var(--accent) !important; background: var(--accent-soft); }
