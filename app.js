@@ -14,7 +14,9 @@ const SELLERS = ['官方', '代購'];
 const VERSIONS = ['台版', '日版'];
 const DONE = ['已交貨', '失敗'];            // 這兩種狀態不再提醒
 const SORT_MODES = { group: '手動群組', date: '依交貨時間', agent: '依代購商' };
-const KIND_CLASS = { '提醒': 'note', '交貨': 'deliver', '付款': 'pay' };
+const KIND_CLASS = { '提醒': 'note', '交貨': 'deliver', '付款': 'pay', '付款＋交貨': 'mix' };
+const REMINDER_DAY_OPTIONS = [7, 14, 30, 60, 0];   // 0 = 全部顯示
+const DEFAULT_REMINDER_DAYS = 0;
 const TABLE = { game: 'games', activity: 'activities' };
 const LABEL = { game: '遊戲', activity: '活動' };
 
@@ -72,6 +74,7 @@ function makeLocalDB() {
   const KEY = 'ctd_demo_v1';
   let data = store.get(KEY);
   if (!data) { data = seedDemo(); store.set(KEY, data); }
+  if (!data.app_settings) data.app_settings = [];   // 舊版試用資料補上設定表
   const save = () => { if (!store.set(KEY, data)) throw new Error('瀏覽器空間不足（試用模式只能放少量圖片）'); };
   const children = { games: [['activities', 'game_id']], activities: [['reminders', 'activity_id'], ['purchases', 'activity_id']] };
   const cascade = (table, id) => (children[table] || []).forEach(([t, col]) => {
@@ -136,13 +139,14 @@ function seedDemo() {
       P({ id: 11, activity_id: 6, status: '成功', trade_type: '換', buyer: '朋友B', agent: '代購者B', item: '明信片', amount: 120, delivery_date: dd(3), group_name: '第二批' }),
       P({ id: 12, activity_id: 7, status: '失敗', buyer: '我', agent: '代購者A', item: '杯墊', amount: 200 })
     ],
+    app_settings: [],
     logs: []
   };
 }
 
 /* ---------------- 程式狀態 ---------------- */
 const state = {
-  data: { members: [], games: [], activities: [], reminders: [], purchases: [] },
+  data: { members: [], games: [], activities: [], reminders: [], purchases: [], app_settings: [] },
   editMode: false,
   draft: null,        // 活動頁「編輯中」的暫存資料
   pageDirty: false,   // 頁面有沒有未儲存的修改
@@ -162,7 +166,18 @@ async function refresh() {
   const names = ['members', 'games', 'activities', 'reminders', 'purchases'];
   const rows = await Promise.all(names.map(t => db.list(t)));
   names.forEach((t, i) => { state.data[t] = rows[i] || []; });
+  try { state.data.app_settings = await db.list('app_settings'); } catch (e) { state.data.app_settings = []; }
 }
+// 共用設定（存在資料庫，大家一樣）
+function getSetting(key, def) {
+  const r = (state.data.app_settings || []).find(x => x.key === key);
+  return r ? r.value : def;
+}
+async function setSetting(key, value, desc) {
+  const r = (state.data.app_settings || []).find(x => x.key === key);
+  await act(desc, () => r ? db.update('app_settings', r.id, { value: String(value) }) : db.insert('app_settings', { key, value: String(value) }));
+}
+const reminderDays = () => Number(getSetting('reminder_days', DEFAULT_REMINDER_DAYS)) || 0;
 
 // 每次修改資料都經過這裡：成功就寫一筆「修改紀錄」
 async function act(desc, fn) {
@@ -288,17 +303,35 @@ function collectReminders(activityIds) {
   state.data.reminders.forEach(r => {
     if (set.has(r.activity_id) && r.remind_date) out.push({ date: r.remind_date, kind: '提醒', text: r.title || '提醒', activity_id: r.activity_id, rid: r.id });
   });
+  // 購買紀錄：同一個活動＋同一天＋同一個代購商 → 合併成 1 個（付款、交貨同一天也放一起）
+  const groups = new Map();
+  const add = (p, date, kind) => {
+    const agent = (p.agent || '').trim();
+    const key = `${p.activity_id}|${date}|${agent}`;
+    if (!groups.has(key)) groups.set(key, { date, activity_id: p.activity_id, agent, kinds: new Set(), items: new Map() });
+    const g = groups.get(key);
+    g.kinds.add(kind);
+    if (!g.items.has(p.id)) g.items.set(p.id, { name: p.item || '未填品項', kinds: [] });
+    g.items.get(p.id).kinds.push(kind);
+  };
   state.data.purchases.forEach(p => {
     if (!set.has(p.activity_id) || DONE.includes(p.status)) return;
-    const name = p.item || '未填品項';
-    if (p.delivery_date) out.push({ date: p.delivery_date, kind: '交貨', text: name, activity_id: p.activity_id });
-    if (p.pay_date && !p.paid) out.push({ date: p.pay_date, kind: '付款', text: name, activity_id: p.activity_id });
+    if (p.pay_date && !p.paid) add(p, p.pay_date, '付款');
+    if (p.delivery_date) add(p, p.delivery_date, '交貨');
+  });
+  groups.forEach(g => {
+    const items = [...g.items.values()];
+    const kind = g.kinds.size > 1 ? '付款＋交貨' : [...g.kinds][0];
+    const text = items.length === 1 ? items[0].name : `${items[0].name} 等 ${items.length} 項`;
+    const detail = items.map(i => g.kinds.size > 1 ? `${i.name}（${i.kinds.join('、')}）` : i.name).join('、');   // 同時有付款和交貨才標註
+    out.push({ date: g.date, kind, text, agent: g.agent, activity_id: g.activity_id, detail, count: items.length });
   });
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function reminderBar(list, { onActivity }) {
-  const vis = list.filter(r => daysFrom(r.date) >= -7).slice(0, 40);   // 過期 7 天以上就不放在提醒列
+  const days = reminderDays();   // 設定裡的「提醒列顯示幾天內」，0 = 全部
+  const vis = list.filter(r => { const d = daysFrom(r.date); return d >= -7 && (!days || d <= days); }).slice(0, 60);   // 過期 7 天以上不放在提醒列
   return `<section class="rem-bar">
     <div class="rem-label">提醒項目</div>
     <div class="rem-chips" data-sk="rem">${vis.length ? vis.map(r => remChip(r, !onActivity)).join('') : '<span class="muted">目前沒有提醒</span>'}</div>
@@ -309,9 +342,9 @@ function reminderBar(list, { onActivity }) {
 function remChip(r, showAct) {
   const d = daysFrom(r.date), cls = d < 0 ? 'late' : d <= 3 ? 'soon' : '';
   const a = byId('activities', r.activity_id);
-  return `<button class="chip ${cls}" data-act="remClick" data-aid="${r.activity_id}" ${r.rid ? `data-rid="${r.rid}"` : ''}>
+  return `<button class="chip ${cls}" data-act="remClick" data-aid="${r.activity_id}" ${r.rid ? `data-rid="${r.rid}"` : ''} ${r.detail ? `title="${esc(r.detail)}"` : ''}>
     <b>${fmtDate(r.date)}</b><span class="k k-${KIND_CLASS[r.kind]}">${r.kind}</span>${esc(r.text)}
-    ${showAct && a ? `<small>· ${esc(a.name)}</small>` : ''}<small class="when">${whenText(d)}</small></button>`;
+    ${r.agent ? `<small>· ${esc(r.agent)}</small>` : ''}${showAct && a ? `<small>· ${esc(a.name)}</small>` : ''}<small class="when">${whenText(d)}</small></button>`;
 }
 
 /* ---------------- 主頁 ---------------- */
@@ -485,14 +518,26 @@ function rowHTML(p) {
 /* ---------------- 全部提醒 / 查詢 / 設定 / 登入 ---------------- */
 function renderAllReminders() {
   const list = collectReminders(state.data.activities.map(a => a.id));
-  app.innerHTML = topbar([{ text: '全部提醒' }]) + `<main class="page"><section class="block">
-    <div class="block-head"><h3>全部提醒 <small class="muted">（依時間排序）</small></h3></div>
-    ${list.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>日期</th><th>項目</th><th>內容</th><th>遊戲／活動</th><th>還有</th></tr></thead><tbody>
-      ${list.map(r => { const a = byId('activities', r.activity_id), g = a && byId('games', a.game_id), d = daysFrom(r.date);
-        return `<tr class="click ${d < 0 ? 'late' : ''}" data-act="goAct" data-aid="${r.activity_id}"><td class="nowrap">${fmtDateY(r.date)}</td>
-          <td><span class="k k-${KIND_CLASS[r.kind]}">${r.kind}</span></td><td>${esc(r.text)}</td><td>${esc(g?.name || '')}／${esc(a?.name || '')}</td><td class="nowrap">${whenText(d)}</td></tr>`; }).join('')}
-    </tbody></table></div>` : empty('目前沒有提醒')}
-  </section></main>`;
+  const upcoming = list.filter(r => daysFrom(r.date) >= 0);                                     // 近的在上面
+  const expired = list.filter(r => daysFrom(r.date) < 0).sort((a, b) => b.date.localeCompare(a.date));   // 剛過期的在上面
+  const table = (rows, late) => `<div class="table-wrap"><table class="list"><thead><tr><th>日期</th><th>項目</th><th>內容</th><th>代購商</th><th>遊戲／活動</th><th>${late ? '已過' : '還有'}</th></tr></thead><tbody>
+    ${rows.map(r => { const a = byId('activities', r.activity_id), g = a && byId('games', a.game_id), d = daysFrom(r.date);
+      return `<tr class="click ${late ? 'late' : ''}" data-act="goAct" data-aid="${r.activity_id}"><td class="nowrap">${fmtDateY(r.date)}</td>
+        <td class="nowrap"><span class="k k-${KIND_CLASS[r.kind]}">${r.kind}</span></td>
+        <td>${r.detail ? esc(r.detail) : esc(r.text)}</td><td class="nowrap">${esc(r.agent || (r.kind === '提醒' ? '' : '未填'))}</td>
+        <td>${esc(g?.name || '')}／${esc(a?.name || '')}</td><td class="nowrap">${whenText(d)}</td></tr>`; }).join('')}
+    </tbody></table></div>`;
+  app.innerHTML = topbar([{ text: '全部提醒' }]) + `<main class="page">
+    <section class="block">
+      <div class="block-head"><h3>即將到來 <small class="muted">（${upcoming.length} 筆，近的在上面）</small></h3></div>
+      ${upcoming.length ? table(upcoming, false) : '<p class="muted">目前沒有即將到來的提醒</p>'}
+    </section>
+    <section class="block">
+      <div class="block-head"><h3>已過期 <small class="muted">（${expired.length} 筆，剛過期的在上面）</small></h3></div>
+      ${expired.length ? table(expired, true) : '<p class="muted">沒有過期的提醒</p>'}
+      <p class="muted small">狀態改成「已交貨」或「失敗」、或勾選「已付款」後，就不會再出現在這裡。</p>
+    </section>
+  </main>`;
 }
 
 function renderSearch(q) {
@@ -522,6 +567,13 @@ async function renderSettings() {
       <p>編號 <b>${esc(me.code)}</b>　${esc(me.name)}</p>
       <p class="muted">${USE_CLOUD ? '雲端模式：資料會和朋友同步。' : '試用模式：資料只存在這個瀏覽器，不會同步。'}</p>
       ${USE_CLOUD ? '' : '<button class="btn small danger" data-act="resetDemo">清除試用資料，恢復範例</button>'}
+    </section>
+    <section class="block">
+      <div class="block-head"><h3>提醒設定 <small class="muted">（大家共用）</small></h3></div>
+      <label class="setting-row">提醒列顯示
+        <select data-change="reminderDays">${REMINDER_DAY_OPTIONS.map(n => `<option value="${n}" ${n === reminderDays() ? 'selected' : ''}>${n ? `${n} 天內` : '全部'}</option>`).join('')}</select>
+        的項目</label>
+      <p class="muted small">比較遠的提醒，可以在主頁提醒列按「全部」查看。過期 7 天內的仍會顯示在提醒列。</p>
     </section>
     <section class="block">
       <div class="block-head"><h3>成員管理 <small class="muted">（購買者選單會用這份名單）</small></h3><button class="btn small primary" data-act="addMember">＋ 新增成員</button></div>
@@ -880,6 +932,11 @@ const C = {
     const p = byId('purchases', +el.dataset.id), a = byId('activities', p.activity_id);
     el.className = `status s-${STATUS_COLORS[el.value]}`;
     try { await act(`狀態改為「${el.value}」：${a?.name}／${p.item || '未填品項'}`, () => db.update('purchases', p.id, { status: el.value })); } catch (e) {}
+    route(true);
+  },
+  async reminderDays(el) {
+    const n = Number(el.value);
+    try { await setSetting('reminder_days', n, `提醒設定：提醒列顯示${n ? ` ${n} 天內` : '全部'}`); toast('已儲存'); } catch (e) {}
     route(true);
   },
   sortMode(el) { state.sortMode = el.value; store.set('ctd_sort', el.value); render(); },

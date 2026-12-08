@@ -226,3 +226,8 @@ select.status option { background: #fff; color: #000; }
 @keyframes flash { 0%, 40% { background: #fff3c4; } 100% { background: transparent; } }
 .prow.flash td { animation: flash 2.2s ease-out; }
 @media (max-width: 700px) { .prow.flash { animation: flash 2.2s ease-out; } }
+
+/* ---- 提醒合併、設定 ---- */
+.k-mix { background: #e6f4ea; color: #1e7b45; }
+.setting-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.setting-row select { border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; background: #fff; }
