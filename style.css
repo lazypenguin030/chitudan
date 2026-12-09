@@ -231,3 +231,61 @@ select.status option { background: #fff; color: #000; }
 .k-mix { background: #e6f4ea; color: #1e7b45; }
 .setting-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .setting-row select { border: 1.5px solid var(--line); border-radius: 8px; padding: 6px 8px; background: #fff; }
+
+/* ---- 網路狀態列、展場模式 ---- */
+.netbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  font-size: 13px; padding: 4px 20px; min-height: 30px; background: #fbf8f3; border-bottom: 1px solid var(--line); }
+.netbar .nb-btns { display: inline-flex; align-items: center; gap: 6px; }
+.netbar .warn { color: #a2401c; }
+.netbar.venue { background: #2b2622; color: #fff; padding-top: 6px; padding-bottom: 6px; }
+.netbar.venue .btn { border-color: #fff; }
+.netbar .q { color: #ffd36b; }
+.linkbtn.plain { color: var(--muted); text-decoration: none; margin: 0; }
+.linkbtn.plain:hover { color: var(--accent); }
+.spin { display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; border: 2px solid var(--line);
+  border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 700px) { .netbar { padding: 4px 12px; } }
+
+/* ---- 已付款快速切換 ---- */
+.pay-cell { display: inline-flex; align-items: center; gap: 6px; }
+.paidbtn { border: 1.5px solid var(--line); background: #fff; color: var(--muted); border-radius: 999px; font-size: 12px; padding: 1px 8px; cursor: pointer; }
+.paidbtn.on { background: #e6f4ea; border-color: #bfe3cb; color: var(--green); font-weight: 700; }
+
+/* ---- 封面顯示位置 ---- */
+.cover-edit { position: relative; width: 100%; max-width: 460px; aspect-ratio: 16 / 10; border: 1.5px dashed var(--line); border-radius: 10px;
+  overflow: hidden; background: #faf8f5; display: grid; place-items: center; touch-action: none; }
+.cover-edit img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; cursor: grab; user-select: none; }
+.cover-edit img:active { cursor: grabbing; }
+.cover-edit em { color: var(--muted); font-style: normal; text-align: center; }
+.cover-field .row { display: flex; gap: 8px; margin-top: 6px; align-items: center; flex-wrap: wrap; }
+.cover-field .hide { display: none; }
+
+/* ---- 拖曳排序 ---- */
+.grid[data-sortkind] .card { cursor: grab; }
+.drag-ghost { opacity: .35; }
+.drag-chosen .cover { box-shadow: 0 8px 0 var(--accent); }
+
+/* ---- Excel 匯入 ---- */
+.modal.wide { width: min(1000px, 100%); }
+.imp-section { margin-bottom: 16px; }
+.imp-section h4 { margin: 0 0 6px; font-size: 15px; color: var(--ink); }
+.imp-map { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 12px; }
+.imp-map label { margin: 0; }
+.imp-names td, .imp-names th { padding: 5px 6px; font-size: 13px; }
+.imp-names select { padding: 4px 6px !important; font-size: 13px !important; }
+.imp-preview { max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.imp-preview table { font-size: 12px; }
+.imp-preview td, .imp-preview th { padding: 4px 6px; white-space: nowrap; }
+.imp-preview tr.dup td { color: var(--muted); text-decoration: line-through; }
+.tag-sim { background: #fff3c4; color: #6b5300; border-radius: 4px; padding: 0 5px; font-size: 11px; }
+.tag-new { background: #e2efff; color: #1d5fb8; border-radius: 4px; padding: 0 5px; font-size: 11px; }
+.modal-body { min-height: 0; }
+details.imp-section > summary { cursor: pointer; margin-bottom: 8px; }
+details.imp-section h4 { margin-top: 10px; }
+/* 彈出視窗寬度以螢幕為準，不會被內容撐開 */
+.modal { width: min(640px, calc(100vw - 32px)); }
+.modal.wide { width: min(1000px, calc(100vw - 32px)); }
+.modal.confirm { width: min(400px, calc(100vw - 32px)); }
+.modal-body { min-width: 0; }
+@media (max-width: 560px) { .overlay:not(.top) .modal, .overlay:not(.top) .modal.wide { width: 100vw; } }

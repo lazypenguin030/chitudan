@@ -4,9 +4,6 @@
    一般不需要改這個檔案，設定請改 config.js
    ========================================================= */
 
-const CFG = window.APP_CONFIG || {};
-const USE_CLOUD = !!(CFG.SUPABASE_URL && CFG.SUPABASE_KEY);
-
 const STATUS_COLORS = { '未喊單': 'yellow', '成功': 'green', '失敗': 'red', '已交貨': 'gray' };
 const STATUSES = Object.keys(STATUS_COLORS);
 const TRADE_TYPES = ['收', '換', '售'];
@@ -35,114 +32,9 @@ const whenText = d => d === 0 ? '今天' : d < 0 ? `已過 ${-d} 天` : `${d} �
 const safeUrl = u => { u = String(u || '').trim(); if (!u) return ''; return /^https?:\/\//i.test(u) ? u : 'https://' + u; };
 const bySort = (a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id;
 const byId = (table, id) => state.data[table].find(r => r.id === id);
+const monthText = m => { if (!m) return ''; const [y, mm] = m.split('-'); return `${y} 年 ${+mm} 月`; };
+const monthLastDay = m => { const [y, mm] = m.split('-').map(Number); return ymd(new Date(y, mm, 0)); };
 const preorderText = p => { if (!p) return '—'; const [y, m] = p.split('-'); return m ? `${y} 年 ${+m} 月` : `${y} 年`; };
-
-const store = {
-  get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
-  del(k) { try { localStorage.removeItem(k); } catch (e) {} }
-};
-
-function loadScript(src) {
-  return new Promise((res, rej) => {
-    const s = document.createElement('script');
-    s.src = src; s.onload = res; s.onerror = () => rej(new Error('無法載入 ' + src));
-    document.head.appendChild(s);
-  });
-}
-
-// 上傳前先把圖片縮小、壓縮，節省空間
-function compressImage(file, maxSize, quality) {
-  return new Promise((resolve, reject) => {
-    const img = new Image(); const url = URL.createObjectURL(file);
-    img.onload = () => {
-      const s = Math.min(1, maxSize / Math.max(img.width, img.height));
-      const w = Math.round(img.width * s), h = Math.round(img.height * s);
-      const c = document.createElement('canvas'); c.width = w; c.height = h;
-      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
-      URL.revokeObjectURL(url);
-      c.toBlob(b => b ? resolve(b) : reject(new Error('圖片處理失敗')), 'image/jpeg', quality);
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('無法讀取這張圖片（請改用 JPG 或 PNG）')); };
-    img.src = url;
-  });
-}
-const blobToDataURL = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
-
-/* ---------------- 資料存取：試用模式（存在瀏覽器） ---------------- */
-function makeLocalDB() {
-  const KEY = 'ctd_demo_v1';
-  let data = store.get(KEY);
-  if (!data) { data = seedDemo(); store.set(KEY, data); }
-  if (!data.app_settings) data.app_settings = [];   // 舊版試用資料補上設定表
-  const save = () => { if (!store.set(KEY, data)) throw new Error('瀏覽器空間不足（試用模式只能放少量圖片）'); };
-  const children = { games: [['activities', 'game_id']], activities: [['reminders', 'activity_id'], ['purchases', 'activity_id']] };
-  const cascade = (table, id) => (children[table] || []).forEach(([t, col]) => {
-    data[t].filter(r => r[col] === id).forEach(r => cascade(t, r.id));
-    data[t] = data[t].filter(r => r[col] !== id);
-  });
-  return {
-    async list(table) { return data[table].map(r => JSON.parse(JSON.stringify(r))); },
-    async insert(table, row) {
-      const r = { id: ++data.seq, created_at: new Date().toISOString(), ...row };
-      data[table].push(r);
-      if (table === 'logs' && data.logs.length > 300) data.logs.shift();
-      save(); return { ...r };
-    },
-    async update(table, id, patch) { const r = data[table].find(x => x.id === id); if (r) Object.assign(r, patch); save(); return { ...r }; },
-    async remove(table, id) { cascade(table, id); data[table] = data[table].filter(x => x.id !== id); save(); },
-    async upload(file) { return blobToDataURL(await compressImage(file, 800, 0.7)); }
-  };
-}
-
-/* ---------------- 資料存取：雲端模式（Supabase） ---------------- */
-async function makeCloudDB() {
-  await loadScript('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2');
-  const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY);
-  const chk = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
-  return {
-    async list(table) {
-      let q = sb.from(table).select('*');
-      if (table === 'logs') q = q.order('created_at', { ascending: false }).limit(300);
-      return chk(await q);
-    },
-    async insert(table, row) { return chk(await sb.from(table).insert(row).select().single()); },
-    async update(table, id, patch) { return chk(await sb.from(table).update(patch).eq('id', id).select().single()); },
-    async remove(table, id) { chk(await sb.from(table).delete().eq('id', id)); },
-    async upload(file) {
-      const blob = await compressImage(file, 1280, 0.8);
-      const path = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
-      chk(await sb.storage.from('images').upload(path, blob, { contentType: 'image/jpeg' }));
-      return sb.storage.from('images').getPublicUrl(path).data.publicUrl;
-    }
-  };
-}
-
-/* ---------------- 試用模式的範例資料 ---------------- */
-function seedDemo() {
-  const dd = n => { const x = new Date(); x.setDate(x.getDate() + n); return ymd(x); };
-  const P = (o) => ({ status: '未喊單', trade_type: '收', buyer: '', agent: '', agent_url: '', item: '', amount: null, amount_note: '',
-    pay_date: null, paid: false, delivery_date: null, screenshot: '', group_name: '', note: '', ...o });
-  const A = (o) => ({ cover: '', seller_type: '', version: '', preorder: '', product_url: '', product_images: [], wanted_images: [], group_list: [], ...o });
-  return {
-    seq: 50,
-    members: [{ id: 1, code: '001', name: '我' }, { id: 2, code: '002', name: '朋友A' }, { id: 3, code: '003', name: '朋友B' }],
-    games: [{ id: 4, name: '範例遊戲A', cover: '', sort: 0 }, { id: 5, name: '範例遊戲B', cover: '', sort: 1 }],
-    activities: [
-      A({ id: 6, game_id: 4, name: '週年紀念周邊', seller_type: '代購', version: '日版', preorder: dd(-20).slice(0, 7), group_list: ['第一批', '第二批'], sort: 0 }),
-      A({ id: 7, game_id: 4, name: '聯名咖啡廳', seller_type: '官方', version: '台版', preorder: dd(0).slice(0, 7), sort: 1 })
-    ],
-    reminders: [{ id: 8, activity_id: 6, title: '面交－代購者A', remind_date: dd(5) }],
-    purchases: [
-      P({ id: 9, activity_id: 6, status: '成功', buyer: '我', agent: '代購者A', item: '壓克力立牌', amount: 850, amount_note: '原價 700 元／國際運費 150 元', pay_date: dd(-3), paid: true, delivery_date: dd(12), group_name: '第一批' }),
-      P({ id: 10, activity_id: 6, buyer: '朋友A', item: '徽章 2 個', amount: 300, pay_date: dd(2), delivery_date: dd(20), note: '還在考慮要不要買' }),
-      P({ id: 11, activity_id: 6, status: '成功', trade_type: '換', buyer: '朋友B', agent: '代購者B', item: '明信片', amount: 120, delivery_date: dd(3), group_name: '第二批' }),
-      P({ id: 12, activity_id: 7, status: '失敗', buyer: '我', agent: '代購者A', item: '杯墊', amount: 200 })
-    ],
-    app_settings: [],
-    logs: []
-  };
-}
 
 /* ---------------- 程式狀態 ---------------- */
 const state = {
@@ -162,12 +54,6 @@ const isDirty = () => state.pageDirty || state.modalDirty;
 let db = null, me = null, modalCloser = null;
 const app = document.getElementById('app');
 
-async function refresh() {
-  const names = ['members', 'games', 'activities', 'reminders', 'purchases'];
-  const rows = await Promise.all(names.map(t => db.list(t)));
-  names.forEach((t, i) => { state.data[t] = rows[i] || []; });
-  try { state.data.app_settings = await db.list('app_settings'); } catch (e) { state.data.app_settings = []; }
-}
 // 共用設定（存在資料庫，大家一樣）
 function getSetting(key, def) {
   const r = (state.data.app_settings || []).find(x => x.key === key);
@@ -179,32 +65,60 @@ async function setSetting(key, value, desc) {
 }
 const reminderDays = () => Number(getSetting('reminder_days', DEFAULT_REMINDER_DAYS)) || 0;
 
-// 每次修改資料都經過這裡：成功就寫一筆「修改紀錄」
-async function act(desc, fn) {
-  try {
-    const r = await fn();
-    try { await db.insert('logs', { who: `${me.code} ${me.name}`, action: desc }); } catch (e) { /* 紀錄失敗不影響主要動作 */ }
-    return r;
-  } catch (e) { toast('失敗：' + e.message, true); throw e; }
-}
-
 /* ---------------- 換頁 ---------------- */
 function parseRoute() {
   const parts = (location.hash.slice(1) || '/').split('/').filter(Boolean);
   return { name: parts[0] || 'home', arg: decodeURIComponent(parts[1] || '') };
 }
 
-async function route(silent) {
+let booted = false;
+// 換頁：先用手機裡的資料立刻畫出來，背景再自動抓最新資料
+async function route() {
   if (!me) {
     const code = store.get('ctd_user');
     if (!code) return renderLogin();
     me = { code, name: '' };
   }
-  try { await refresh(); } catch (e) { return showError(e); }
+  if (!booted) {
+    booted = true;
+    if (!loadCache()) {
+      // 第一次使用、手機裡還沒有資料：一定要等網路
+      app.innerHTML = '<p style="padding:40px;text-align:center">載入資料中…</p>';
+      if (!(await syncFromServer())) return showError(new Error(isVenue() ? '展場模式中，手機裡還沒有存資料' : '無法連線，手機裡也還沒有存資料'));
+      return finishRoute();
+    }
+  }
+  finishRoute();
+  syncFromServer().then(ok => { if (ok && canAutoRefresh()) finishRoute(); });
+}
+function finishRoute() {
   const m = state.data.members.find(x => x.code === me.code);
   if (!m) { me = null; store.del('ctd_user'); return renderLogin('找不到這個編號，可能已被刪除'); }
   me = m;
-  await render();
+  render();
+}
+// 修改資料後：抓最新資料再畫（展場模式只重畫）
+async function reload() {
+  if (!isVenue()) {
+    net.status = 'loading'; updateNetbar();
+    try { await fetchAll(); net.status = 'ok'; } catch (e) { net.status = 'fail'; }
+    await processImageDeletes();
+  }
+  updateNetbar();
+  finishRoute();
+}
+// 等刪除的圖片：確認沒有任何資料在用了才刪
+let pendingImageDeletes = [];
+function queueImageDelete(urls) { pendingImageDeletes.push(...(urls || []).filter(Boolean)); }
+async function processImageDeletes() {
+  if (!pendingImageDeletes.length) return;
+  const used = new Set();
+  state.data.games.forEach(g => used.add(g.cover));
+  state.data.activities.forEach(a => { used.add(a.cover); (a.product_images || []).forEach(u => used.add(u)); (a.wanted_images || []).forEach(u => used.add(u)); });
+  state.data.purchases.forEach(p => used.add(p.screenshot));
+  const del = [...new Set(pendingImageDeletes)].filter(u => !used.has(u));
+  pendingImageDeletes = [];
+  await deleteImages(del);
 }
 
 // 重新畫面時，保留原本捲動的位置（整頁上下、圖片區和表格的左右）
@@ -212,6 +126,7 @@ function render() {
   const y = window.scrollY, xs = {};
   document.querySelectorAll('[data-sk]').forEach(el => { xs[el.dataset.sk] = el.scrollLeft; });
   const r = renderPage();
+  if (state.editMode) enableDragSort();
   window.scrollTo(0, y);
   document.querySelectorAll('[data-sk]').forEach(el => { if (xs[el.dataset.sk]) el.scrollLeft = xs[el.dataset.sk]; });
   // 剛儲存的那筆購買紀錄：閃一下提示，並確保看得到
@@ -252,8 +167,9 @@ window.addEventListener('beforeunload', e => { if (isDirty()) { e.preventDefault
 
 // 自動更新：回到這個分頁時、以及每 60 秒，抓一次最新資料
 const canAutoRefresh = () => me && !document.hidden && !state.modalOpen && !isDirty() && !state.editMode;
-document.addEventListener('visibilitychange', () => { if (canAutoRefresh()) route(true); });
-setInterval(() => { if (canAutoRefresh()) route(true); }, 60000);
+const autoSync = () => { if (canAutoRefresh()) syncFromServer().then(ok => { if (ok && canAutoRefresh()) render(); }); };
+document.addEventListener('visibilitychange', autoSync);
+setInterval(autoSync, 60000);
 
 /* ---------------- 共用畫面元件 ---------------- */
 function topbar(crumbs, buttons = '') {
@@ -269,23 +185,41 @@ function topbar(crumbs, buttons = '') {
       <a class="btn" href="#/settings">設定</a>
     </div>
   </header>
+  <div id="netbar" class="netbar ${isVenue() ? 'venue' : ''}">${netbarHTML()}</div>
   ${USE_CLOUD ? '' : '<div class="demo-banner">試用模式：資料只存在這個瀏覽器，不會和朋友同步。設定方法請看「使用說明.md」。</div>'}`;
+}
+// 網路狀態列：「載入最新資料中…」、展場模式、手動更新
+function netbarHTML() {
+  const t = net.at ? fmtTime(net.at) : '尚未更新';
+  if (isVenue()) {
+    const q = getQueue().length;
+    return `<span>🏕 <b>展場模式</b>　資料更新到 ${t}${q ? `　<b class="q">待上傳 ${q} 筆</b>` : ''}</span>
+      <span class="nb-btns"><button class="btn small" data-act="manualUpdate" ${net.status === 'loading' ? 'disabled' : ''}>${net.status === 'loading' ? '更新中…' : '手動更新'}</button>
+      <button class="btn small" data-act="venueOff">關閉展場模式</button></span>`;
+  }
+  if (net.status === 'loading') return `<span><i class="spin"></i>載入最新資料中…</span>${net.slow ? '<span class="nb-btns">網路不穩？<button class="btn small" data-act="venueOn">切換到展場模式</button></span>' : ''}`;
+  if (net.status === 'fail') return `<span class="warn">網路不穩，目前顯示 ${t} 的資料</span><span class="nb-btns"><button class="btn small" data-act="retrySync">重試</button><button class="btn small" data-act="venueOn">切換到展場模式</button></span>`;
+  return `<span class="muted">${net.at ? `已更新（${t.slice(-5)}）` : ''}</span><span class="nb-btns"><button class="linkbtn plain" data-act="venueOn">🏕 展場模式</button></span>`;
+}
+function updateNetbar() {
+  const el = document.getElementById('netbar');
+  if (el) { el.innerHTML = netbarHTML(); el.classList.toggle('venue', isVenue()); }
 }
 const addBtn = (text, actName) => `<button class="btn" data-act="${actName}">${text} ＋</button>`;
 const editBtn = () => `<button class="btn ${state.editMode ? 'on' : ''}" data-act="toggleEdit">編輯頁面 ✎</button>`;
 const empty = msg => `<div class="empty">${msg}</div>`;
 const editHint = () => state.editMode
-  ? `<div class="edit-hint">編輯模式：用 ◀ ▶ 調整順序，也可以修改或刪除。<button class="btn small" data-act="toggleEdit">完成</button></div>` : '';
+  ? `<div class="edit-hint">編輯模式：按住卡片拖曳（手機要長按）或用 ◀ ▶ 調整順序，也可以修改或刪除。<button class="btn small" data-act="toggleEdit">完成</button></div>` : '';
 
 function hue(str) { let h = 2166136261; for (const ch of String(str)) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0; return h % 360; }
 function cover(it) {
-  return `<div class="cover">${it.cover ? `<img src="${esc(it.cover)}" alt="${esc(it.name)}" loading="lazy">`
+  return `<div class="cover">${it.cover ? `<img src="${esc(thumbUrl(it.cover))}" style="object-position:${esc(it.cover_pos || '50% 50%')}" alt="${esc(it.name)}" loading="lazy" draggable="false">`
     : `<div class="ph" style="background:hsl(${hue(it.name)},45%,62%)">${esc([...String(it.name || '?')][0])}</div>`}</div>`;
 }
 
 function grid(items, kind) {
-  return `<div class="grid">${items.map((it, i) => `
-    <div class="card" ${state.editMode ? '' : `data-act="open" data-kind="${kind}" data-id="${it.id}"`}>
+  return `<div class="grid" ${state.editMode ? `data-sortkind="${kind}"` : ''}>${items.map((it, i) => `
+    <div class="card" data-sortid="${it.id}" ${state.editMode ? '' : `data-act="open" data-kind="${kind}" data-id="${it.id}"`}>
       <div class="card-title">${esc(it.name)}</div>
       ${cover(it)}
       ${state.editMode ? `<div class="card-ctrl">
@@ -305,10 +239,10 @@ function collectReminders(activityIds) {
   });
   // 購買紀錄：同一個活動＋同一天＋同一個代購商 → 合併成 1 個（付款、交貨同一天也放一起）
   const groups = new Map();
-  const add = (p, date, kind) => {
+  const add = (p, date, kind, label) => {
     const agent = (p.agent || '').trim();
-    const key = `${p.activity_id}|${date}|${agent}`;
-    if (!groups.has(key)) groups.set(key, { date, activity_id: p.activity_id, agent, kinds: new Set(), items: new Map() });
+    const key = `${p.activity_id}|${date}|${label || ''}|${agent}`;
+    if (!groups.has(key)) groups.set(key, { date, label, activity_id: p.activity_id, agent, kinds: new Set(), items: new Map() });
     const g = groups.get(key);
     g.kinds.add(kind);
     if (!g.items.has(p.id)) g.items.set(p.id, { name: p.item || '未填品項', kinds: [] });
@@ -318,13 +252,14 @@ function collectReminders(activityIds) {
     if (!set.has(p.activity_id) || DONE.includes(p.status)) return;
     if (p.pay_date && !p.paid) add(p, p.pay_date, '付款');
     if (p.delivery_date) add(p, p.delivery_date, '交貨');
+    else if (p.delivery_month) add(p, monthLastDay(p.delivery_month), '交貨', `${+p.delivery_month.slice(5)}月`);   // 只有月份：放在那個月最後一天
   });
   groups.forEach(g => {
     const items = [...g.items.values()];
     const kind = g.kinds.size > 1 ? '付款＋交貨' : [...g.kinds][0];
     const text = items.length === 1 ? items[0].name : `${items[0].name} 等 ${items.length} 項`;
     const detail = items.map(i => g.kinds.size > 1 ? `${i.name}（${i.kinds.join('、')}）` : i.name).join('、');   // 同時有付款和交貨才標註
-    out.push({ date: g.date, kind, text, agent: g.agent, activity_id: g.activity_id, detail, count: items.length });
+    out.push({ date: g.date, label: g.label, kind, text, agent: g.agent, activity_id: g.activity_id, detail, count: items.length });
   });
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -343,14 +278,14 @@ function remChip(r, showAct) {
   const d = daysFrom(r.date), cls = d < 0 ? 'late' : d <= 3 ? 'soon' : '';
   const a = byId('activities', r.activity_id);
   return `<button class="chip ${cls}" data-act="remClick" data-aid="${r.activity_id}" ${r.rid ? `data-rid="${r.rid}"` : ''} ${r.detail ? `title="${esc(r.detail)}"` : ''}>
-    <b>${fmtDate(r.date)}</b><span class="k k-${KIND_CLASS[r.kind]}">${r.kind}</span>${esc(r.text)}
+    <b>${r.label || fmtDate(r.date)}</b><span class="k k-${KIND_CLASS[r.kind]}">${r.kind}</span>${esc(r.text)}
     ${r.agent ? `<small>· ${esc(r.agent)}</small>` : ''}${showAct && a ? `<small>· ${esc(a.name)}</small>` : ''}<small class="when">${whenText(d)}</small></button>`;
 }
 
 /* ---------------- 主頁 ---------------- */
 function renderHome() {
   const games = [...state.data.games].sort(bySort);
-  app.innerHTML = topbar([{ text: '主頁' }], addBtn('新增遊戲', 'addGame') + editBtn()) + `
+  app.innerHTML = topbar([{ text: '主頁' }], addBtn('新增遊戲', 'addGame') + editBtn() + '<button class="btn" data-act="importExcel">匯入 Excel</button>') + `
     <main class="page">
       ${reminderBar(collectReminders(state.data.activities.map(a => a.id)), {})}
       ${editHint()}
@@ -419,7 +354,7 @@ function renderActivity(id) {
 
 function gallery(field, urls, E) {
   return `<div class="hscroll ${E ? 'dropzone' : ''}" data-sk="${field}" ${E ? `data-gallery="${field}"` : ''}>
-    ${urls.map((u, i) => `<div class="thumb"><img src="${esc(u)}" data-zoom alt="商品圖片" loading="lazy">
+    ${urls.map((u, i) => `<div class="thumb"><img src="${esc(thumbUrl(u))}" data-full="${esc(u)}" data-zoom alt="商品圖片" loading="lazy">
       ${E ? `<button class="rm" data-act="rmImg" data-field="${field}" data-i="${i}" aria-label="移除">×</button>` : ''}</div>`).join('')}
     ${E ? `<label class="thumb add">＋ 新增圖片<small>可拖曳圖片進來<br>或點一下這區後按 Ctrl+V 貼上</small><input type="file" accept="image/*" multiple hidden data-addimg="${field}"></label>` : ''}
     ${!urls.length && !E ? '<p class="muted">還沒有圖片，按「編輯頁面」新增</p>' : ''}
@@ -463,7 +398,8 @@ function purchaseSection(a) {
 
 // 排列規則：沒填代購商的永遠在最上面，下面才依群組／交貨時間／代購商分類
 function buildSections(list, mode, a) {
-  const byDate = (x, y) => (x.delivery_date || '9999').localeCompare(y.delivery_date || '9999') || x.id - y.id;
+  const dkey = p => p.delivery_date || (p.delivery_month ? p.delivery_month + '-99' : '9999');
+  const byDate = (x, y) => dkey(x).localeCompare(dkey(y)) || x.id - y.id;
   const out = [];
   const noAgent = list.filter(p => !(p.agent || '').trim()).sort(byDate);
   if (noAgent.length) out.push({ title: '未填代購商', rows: noAgent, pinned: true });
@@ -473,7 +409,7 @@ function buildSections(list, mode, a) {
   let order, fallback = null;
   if (mode === 'date') {
     fallback = '未填交貨時間';
-    rest.forEach(p => add(p.delivery_date ? p.delivery_date.slice(0, 7) : fallback, p));
+    rest.forEach(p => add(p.delivery_date ? p.delivery_date.slice(0, 7) : p.delivery_month || fallback, p));
     order = [...groups.keys()].filter(k => k !== fallback).sort();
   } else if (mode === 'agent') {
     rest.forEach(p => add(p.agent.trim(), p));
@@ -507,9 +443,9 @@ function rowHTML(p) {
     <td data-label="代購商">${agent}</td>
     <td data-label="品項" class="item">${esc(p.item || '—')}</td>
     <td data-label="總金額">${amt}</td>
-    <td data-label="付款時間"><span>${p.pay_date ? fmtDateY(p.pay_date) + (p.paid ? ' <span class="paid">已付</span>' : '') : '—'}</span></td>
-    <td data-label="預計交貨">${p.delivery_date ? fmtDateY(p.delivery_date) : '—'}</td>
-    <td data-label="原貼文截圖">${p.screenshot ? `<img class="shot" src="${esc(p.screenshot)}" data-zoom alt="原貼文截圖" loading="lazy">` : '—'}</td>
+    <td data-label="付款時間"><span class="pay-cell">${p.pay_date ? fmtDateY(p.pay_date) : ''}<button class="paidbtn ${p.paid ? 'on' : ''}" data-act="togglePaid" data-id="${p.id}" title="點一下切換">${p.paid ? '已付' : '未付'}</button></span></td>
+    <td data-label="預計交貨">${p.delivery_date ? fmtDateY(p.delivery_date) : p.delivery_month ? monthText(p.delivery_month) : '—'}</td>
+    <td data-label="原貼文截圖">${p.screenshot ? `<img class="shot" src="${esc(thumbUrl(p.screenshot))}" data-full="${esc(p.screenshot)}" data-zoom alt="原貼文截圖" loading="lazy">` : '—'}</td>
     <td data-label="備註" class="note">${esc(p.note || '')}</td>
     <td class="ops"><span class="ops-btns"><button class="btn small" data-act="editPurchase" data-id="${p.id}">編輯</button><button class="btn small" data-act="copyPurchase" data-id="${p.id}" title="複製這筆，改一下再存">複製</button></span></td>
   </tr>`;
@@ -522,7 +458,7 @@ function renderAllReminders() {
   const expired = list.filter(r => daysFrom(r.date) < 0).sort((a, b) => b.date.localeCompare(a.date));   // 剛過期的在上面
   const table = (rows, late) => `<div class="table-wrap"><table class="list"><thead><tr><th>日期</th><th>項目</th><th>內容</th><th>代購商</th><th>遊戲／活動</th><th>${late ? '已過' : '還有'}</th></tr></thead><tbody>
     ${rows.map(r => { const a = byId('activities', r.activity_id), g = a && byId('games', a.game_id), d = daysFrom(r.date);
-      return `<tr class="click ${late ? 'late' : ''}" data-act="goAct" data-aid="${r.activity_id}"><td class="nowrap">${fmtDateY(r.date)}</td>
+      return `<tr class="click ${late ? 'late' : ''}" data-act="goAct" data-aid="${r.activity_id}"><td class="nowrap">${r.label ? monthText(r.date.slice(0, 7)) : fmtDateY(r.date)}</td>
         <td class="nowrap"><span class="k k-${KIND_CLASS[r.kind]}">${r.kind}</span></td>
         <td>${r.detail ? esc(r.detail) : esc(r.text)}</td><td class="nowrap">${esc(r.agent || (r.kind === '提醒' ? '' : '未填'))}</td>
         <td>${esc(g?.name || '')}／${esc(a?.name || '')}</td><td class="nowrap">${whenText(d)}</td></tr>`; }).join('')}
@@ -558,7 +494,7 @@ function renderSearch(q) {
 async function renderSettings() {
   app.innerHTML = topbar([{ text: '設定' }]) + '<main class="page"><p class="muted">載入中…</p></main>';
   let logs = [];
-  try { logs = (await db.list('logs')).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 300); } catch (e) {}
+  if (!isVenue()) try { logs = (await db.list('logs')).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, LOG_KEEP); } catch (e) {}
   if (parseRoute().name !== 'settings') return;
   const members = [...state.data.members].sort((a, b) => a.code.localeCompare(b.code));
   app.innerHTML = topbar([{ text: '設定' }]) + `<main class="page">
@@ -576,6 +512,19 @@ async function renderSettings() {
       <p class="muted small">比較遠的提醒，可以在主頁提醒列按「全部」查看。過期 7 天內的仍會顯示在提醒列。</p>
     </section>
     <section class="block">
+      <div class="block-head"><h3>展場模式 <small class="muted">（只影響這台裝置）</small></h3>
+        ${isVenue() ? '<button class="btn small" data-act="venueOff">關閉展場模式</button>' : '<button class="btn small primary" data-act="venueOn">開啟展場模式</button>'}</div>
+      <p class="muted small">網路不穩的地方使用：開啟後網頁不連網路，直接顯示手機裡存好的資料。只能改「狀態」和「已付款」，修改會先存在手機裡，按「手動更新」才上傳。</p>
+    </section>
+    <section class="block">
+      <div class="block-head"><h3>資料備份</h3><button class="btn small" data-act="exportExcel">匯出 Excel</button></div>
+      <p class="muted small">把全部遊戲、活動、購買紀錄、提醒下載成 Excel 檔備份。圖片會以網址記錄。</p>
+    </section>
+    ${USE_CLOUD ? `<section class="block">
+      <div class="block-head"><h3>圖片空間</h3><button class="btn small" data-act="cleanImages">清理沒用到的圖片</button></div>
+      <p class="muted small">找出雲端上沒有任何資料在用的圖片（例如測試時刪掉的），確認後刪除，節省免費空間。</p>
+    </section>` : ''}
+    <section class="block">
       <div class="block-head"><h3>成員管理 <small class="muted">（購買者選單會用這份名單）</small></h3><button class="btn small primary" data-act="addMember">＋ 新增成員</button></div>
       <div class="table-wrap"><table class="list"><thead><tr><th>編號</th><th>名字</th><th></th></tr></thead><tbody>
         ${members.map(m => `<tr><td>${esc(m.code)}</td><td>${esc(m.name)}</td><td class="ops nowrap">
@@ -584,7 +533,7 @@ async function renderSettings() {
       </tbody></table></div>
     </section>
     <section class="block">
-      <div class="block-head"><h3>修改紀錄 <small class="muted">（誰改了什麼，最近 300 筆）</small></h3></div>
+      <div class="block-head"><h3>修改紀錄 <small class="muted">（誰改了什麼，最近 100 筆）</small></h3></div>
       ${logs.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>時間</th><th>使用者</th><th>做了什麼</th></tr></thead><tbody>
         ${logs.map(l => `<tr><td class="nowrap">${fmtTime(l.created_at)}</td><td class="nowrap">${esc(l.who)}</td><td>${esc(l.action)}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">還沒有紀錄</p>'}
@@ -611,9 +560,9 @@ function showError(e) {
 }
 
 /* ---------------- 彈出視窗 / 確認框 / 提示 / 看大圖 ---------------- */
-function openModal({ title, body, saveText = '儲存', onSave, onMount, onDelete }) {
+function openModal({ title, body, saveText = '儲存', onSave, onMount, onDelete, wide }) {
   const root = document.getElementById('modal-root');
-  root.innerHTML = `<div class="overlay"><form class="modal" novalidate>
+  root.innerHTML = `<div class="overlay"><form class="modal ${wide ? 'wide' : ''}" novalidate>
     <div class="modal-head"><h2>${esc(title)}</h2><button type="button" class="x" data-close aria-label="關閉">×</button></div>
     <div class="modal-body">${body}</div>
     <div class="modal-foot">${onDelete ? '<button type="button" class="btn danger" data-del>刪除</button>' : ''}<span class="sp"></span>
@@ -632,12 +581,12 @@ function openModal({ title, body, saveText = '儲存', onSave, onMount, onDelete
   root.querySelector('.overlay').addEventListener('mousedown', e => { if (e.target.classList.contains('overlay')) tryClose(); });
   if (onDelete) root.querySelector('[data-del]').addEventListener('click', async () => {
     if (!(await confirmBox('確定要刪除嗎？刪除後無法復原。', '刪除', '取消', true))) return;
-    try { await onDelete(); closeModalNow(); toast('已刪除'); route(); } catch (e) {}
+    try { await onDelete(); closeModalNow(); toast('已刪除'); reload(); } catch (e) {}
   });
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const btn = form.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = '儲存中…';
-    try { const ok = await onSave(form); if (ok !== false) { closeModalNow(); route(); } }
+    try { const ok = await onSave(form); if (ok !== false) { closeModalNow(); reload(); } }
     catch (err) { if (!/^失敗/.test(document.querySelector('.toast')?.textContent || '')) toast('失敗：' + err.message, true); }
     finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = saveText; } }
   });
@@ -694,26 +643,84 @@ function bindImageField(fieldEl, url) {
 /* ---------------- 表單 ---------------- */
 function itemForm(kind, item, gameId) {
   const table = TABLE[kind], label = LABEL[kind];
-  let getCover;
+  let cov;
   openModal({
     title: (item ? '修改' : '新增') + label,
     body: `<label>${label}名稱<input name="title" value="${esc(item?.name || '')}" required></label>
-           ${imageFieldHTML('封面圖片（可以不放）', item?.cover)}`,
-    onMount: f => { getCover = bindImageField(f.querySelector('.img-field'), item?.cover); },
+           ${coverFieldHTML(item?.cover, item?.cover_pos)}`,
+    onMount: f => { cov = bindCoverField(f.querySelector('.cover-field'), item?.cover, item?.cover_pos); },
     onSave: async f => {
       const name = f.elements.title.value.trim();
       if (!name) { toast('請填寫名稱', true); return false; }
-      const coverUrl = await getCover();
-      if (item) await act(`修改${label}：${name}`, () => db.update(table, item.id, { name, cover: coverUrl }));
-      else {
+      const coverUrl = await cov.getUrl();
+      const row = { name, cover: coverUrl, cover_pos: coverUrl ? cov.getPos() : '' };
+      if (item) {
+        const patch = diffPatch(item, row);
+        if (!Object.keys(patch).length) { toast('沒有修改'); return; }
+        await act(`修改${label}：${name}`, () => db.update(table, item.id, patch));
+        if (item.cover && item.cover !== coverUrl) queueImageDelete([item.cover]);   // 換掉的舊封面
+      } else {
         const siblings = state.data[table].filter(r => kind === 'game' || r.game_id === gameId);
-        const row = { name, cover: coverUrl, sort: siblings.length };
+        row.sort = siblings.length;
         if (kind === 'activity') row.game_id = gameId;
         await act(`新增${label}：${name}`, () => db.insert(table, row));
       }
       toast('已儲存');
     }
   });
+}
+
+// 封面圖片＋顯示位置：預覽框和卡片一樣比例，拖曳圖片或按「上方／中間／下方」決定顯示哪一部分
+function coverFieldHTML(url, pos) {
+  return `<div class="field cover-field"><span>封面圖片（可以不放）</span>
+    <div class="cover-edit dropzone">${url ? `<img src="${esc(url)}" style="object-position:${esc(pos || '50% 50%')}" draggable="false" alt="">`
+      : '<em>尚未選擇圖片<br><small>可拖曳圖片進來，或按 Ctrl+V 貼上</small></em>'}</div>
+    <div class="row pos-row ${url ? '' : 'hide'}"><span class="muted small">顯示位置：拖曳圖片調整，或</span>
+      <button type="button" class="btn small" data-pos="50% 0%">上方</button><button type="button" class="btn small" data-pos="50% 50%">中間</button><button type="button" class="btn small" data-pos="50% 100%">下方</button></div>
+    <div class="row"><label class="btn small file-btn">選擇圖片<input type="file" accept="image/*" hidden></label>
+      <button type="button" class="btn small" data-rm>移除圖片</button></div></div>`;
+}
+function bindCoverField(fieldEl, url, pos) {
+  let file = null, current = url || '';
+  let p = (pos || '50% 50%').split(' ').map(v => parseFloat(v)); if (p.length < 2 || p.some(isNaN)) p = [50, 50];
+  const box = fieldEl.querySelector('.cover-edit'), input = fieldEl.querySelector('input[type=file]'), posRow = fieldEl.querySelector('.pos-row');
+  const clamp = v => Math.max(0, Math.min(100, v));
+  const apply = () => { const img = box.querySelector('img'); if (img) img.style.objectPosition = `${p[0]}% ${p[1]}%`; };
+  const show = src => { box.innerHTML = `<img src="${src}" draggable="false" alt="">`; p = [50, 50]; apply(); posRow.classList.remove('hide'); };
+  const setFile = f => { file = f; show(URL.createObjectURL(f)); state.modalDirty = true; };
+  input.addEventListener('change', () => { if (input.files[0]) setFile(input.files[0]); });
+  box.addEventListener('drop', e => { const f = imageFilesFrom(e.dataTransfer)[0]; if (f) { e.preventDefault(); setFile(f); } });
+  state.modalPaste = setFile;
+  fieldEl.querySelector('[data-rm]').addEventListener('click', () => {
+    file = null; current = ''; input.value = ''; posRow.classList.add('hide');
+    box.innerHTML = '<em>尚未選擇圖片</em>'; state.modalDirty = true;
+  });
+  posRow.querySelectorAll('[data-pos]').forEach(b => b.addEventListener('click', () => {
+    p = b.dataset.pos.split(' ').map(parseFloat); apply(); state.modalDirty = true;
+  }));
+  // 拖曳調整位置（滑鼠、手指都可以）
+  let start = null;
+  box.addEventListener('pointerdown', e => {
+    if (!box.querySelector('img')) return;
+    e.preventDefault(); box.setPointerCapture(e.pointerId);
+    start = { x: e.clientX, y: e.clientY, px: p[0], py: p[1] };
+  });
+  box.addEventListener('pointermove', e => {
+    const img = box.querySelector('img');
+    if (!start || !img || !img.naturalWidth) return;
+    const W = box.clientWidth, Hh = box.clientHeight;
+    const sc = Math.max(W / img.naturalWidth, Hh / img.naturalHeight);
+    const ox = img.naturalWidth * sc - W, oy = img.naturalHeight * sc - Hh;   // 超出框框的部分
+    if (ox > 1) p[0] = clamp(start.px - (e.clientX - start.x) / ox * 100);
+    if (oy > 1) p[1] = clamp(start.py - (e.clientY - start.y) / oy * 100);
+    apply(); state.modalDirty = true;
+  });
+  const end = () => { start = null; };
+  box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+  return {
+    getUrl: async () => file ? await db.upload(file) : current,
+    getPos: () => `${Math.round(p[0])}% ${Math.round(p[1])}%`
+  };
 }
 
 // p = 要編輯的紀錄；template = 要複製的紀錄（會變成一筆新的）
@@ -739,7 +746,7 @@ function purchaseForm(p, activityId, template) {
       <label>付款時間<input name="pay_date" type="date" value="${v.pay_date || ''}"></label>
       <label class="check"><input type="checkbox" name="paid" ${v.paid ? 'checked' : ''}> 已付款（打勾後不再提醒付款）</label>
       <label>預計交貨時間<input name="delivery_date" type="date" value="${v.delivery_date || ''}"></label>
-      <div></div>
+      <label>或只知道月份<input name="delivery_month" type="month" value="${v.delivery_month || ''}"></label>
       <div class="full">${imageFieldHTML('原貼文截圖', v.screenshot)}</div>
       <label class="full">備註<textarea name="note" rows="2">${esc(v.note || '')}</textarea></label>
     </div>`,
@@ -750,18 +757,24 @@ function purchaseForm(p, activityId, template) {
         status: g('status'), trade_type: g('trade_type'), buyer: g('buyer'), group_name: g('group_name'),
         agent: g('agent'), agent_url: g('agent_url'), item: g('item'),
         amount: g('amount') === '' ? null : Number(g('amount')), amount_note: g('amount_note'),
-        pay_date: g('pay_date') || null, paid: f.elements.paid.checked, delivery_date: g('delivery_date') || null, note: g('note')
+        pay_date: g('pay_date') || null, paid: f.elements.paid.checked, delivery_date: g('delivery_date') || null, delivery_month: g('delivery_month'), note: g('note')
       };
       row.screenshot = await getShot();
       const what = `${a.name}／${row.item || '未填品項'}`;
-      if (p) { await act(`修改購買紀錄：${what}`, () => db.update('purchases', p.id, row)); state.flashId = p.id; }
+      if (p) {
+        const patch = diffPatch(p, row);   // 只傳有改的欄位
+        if (!Object.keys(patch).length) { toast('沒有修改'); return; }
+        await act(`修改購買紀錄：${what}`, () => db.update('purchases', p.id, patch));
+        if (p.screenshot && p.screenshot !== row.screenshot) queueImageDelete([p.screenshot]);
+        state.flashId = p.id;
+      }
       else {
         const created = await act(`${template ? '複製' : '新增'}購買紀錄：${what}`, () => db.insert('purchases', { ...row, activity_id: a.id }));
         state.flashId = created?.id;
       }
       toast('已儲存');
     },
-    onDelete: p ? () => act(`刪除購買紀錄：${a.name}／${p.item || '未填品項'}`, () => db.remove('purchases', p.id)) : null
+    onDelete: p ? async () => { await act(`刪除購買紀錄：${a.name}／${p.item || '未填品項'}`, () => db.remove('purchases', p.id)); queueImageDelete(imagesOfPurchase(p)); } : null
   });
 }
 
@@ -819,6 +832,13 @@ const H = {
 
   async toggleEdit() {
     if (state.editMode && state.pageDirty && !(await confirmBox('還沒儲存，確定要離開編輯模式嗎？', '不儲存', '繼續編輯'))) return;
+    // 取消編輯：剛上傳但沒儲存的圖片要刪掉
+    if (state.editMode && state.draft) {
+      const a = byId('activities', state.draft.id);
+      const old = new Set([...(a?.product_images || []), ...(a?.wanted_images || [])]);
+      const added = [...(state.draft.product_images || []), ...(state.draft.wanted_images || [])].filter(u => !old.has(u));
+      if (added.length) { queueImageDelete(added); processImageDeletes(); }
+    }
     state.editMode = !state.editMode; state.pageDirty = false; state.draft = null;
     render();
   },
@@ -830,26 +850,32 @@ const H = {
     if (j < 0 || j >= list.length) return;
     [list[i], list[j]] = [list[j], list[i]];
     await act(`調整順序：${it.name}`, () => Promise.all(list.map((r, k) => r.sort === k ? null : db.update(table, r.id, { sort: k }))));
-    route(true);
+    reload();
   },
 
   async delItem(t) {
     const kind = t.dataset.kind, it = byId(TABLE[kind], +t.dataset.id);
     const extra = kind === 'game' ? '底下所有活動和購買紀錄也會一起刪除。' : '這個活動的所有購買紀錄也會一起刪除。';
     if (!(await confirmBox(`確定要刪除「${it.name}」嗎？${extra}`, '刪除', '取消', true))) return;
+    const imgs = kind === 'game' ? imagesOfGame(it) : imagesOfActivity(it);
     await act(`刪除${LABEL[kind]}：${it.name}`, () => db.remove(TABLE[kind], it.id));
-    toast('已刪除'); route(true);
+    queueImageDelete(imgs);
+    toast('已刪除'); reload();
   },
 
   async saveAct() {
     const d = state.draft;
     if (!d.name.trim()) return toast('活動名稱不能空白', true);
-    const patch = {};
-    ['name', 'seller_type', 'version', 'preorder', 'product_url', 'product_images', 'wanted_images'].forEach(k => { patch[k] = d[k]; });
-    patch.name = d.name.trim();
-    await act(`修改活動資料：${patch.name}`, () => db.update('activities', d.id, patch));
+    const a = byId('activities', d.id), row = {};
+    ['name', 'seller_type', 'version', 'preorder', 'product_url', 'product_images', 'wanted_images'].forEach(k => { row[k] = d[k]; });
+    row.name = d.name.trim();
+    const patch = diffPatch(a, row);   // 只傳有改的欄位
+    if (Object.keys(patch).length) await act(`修改活動資料：${row.name}`, () => db.update('activities', d.id, patch));
+    // 移除掉的圖片：雲端檔案也刪掉
+    const keep = new Set([...(row.product_images || []), ...(row.wanted_images || [])]);
+    queueImageDelete([...(a.product_images || []), ...(a.wanted_images || [])].filter(u => !keep.has(u)));
     state.pageDirty = false; state.editMode = false; state.draft = null;
-    toast('已儲存'); route(true);
+    toast('已儲存'); reload();
   },
 
   rmImg(t) {
@@ -866,6 +892,35 @@ const H = {
   },
 
   addPurchase: () => purchaseForm(null, Number(parseRoute().arg)),
+  async togglePaid(t) {
+    const p = byId('purchases', +t.dataset.id), a = byId('activities', p.activity_id);
+    const v = !p.paid;
+    try { await quickUpdate('purchases', p.id, { paid: v }, `${v ? '標記已付款' : '取消已付款'}：${a?.name}／${p.item || '未填品項'}`); } catch (e) {}
+    isVenue() ? render() : reload();
+  },
+  manualUpdate: () => manualUpdate(),
+  retrySync: () => syncFromServer().then(ok => { if (ok) render(); }),
+  venueOn: () => openVenueDialog(),
+  async venueOff() { await setVenue(false); },
+  async importExcel() {
+    try { await loadScript('excel.js?v=3'); openImport(); } catch (e) { toast(e.message, true); }
+  },
+  async exportExcel() {
+    try { await loadScript('excel.js?v=3'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
+  },
+  async cleanImages(t) {
+    t.disabled = true; t.textContent = '檢查中…';
+    try {
+      const list = await findUnusedImages();
+      if (!list.length) { toast('沒有需要清理的圖片'); return; }
+      const mb = (list.reduce((s, f) => s + f.size, 0) / 1048576).toFixed(1);
+      if (!(await confirmBox(`找到 ${list.length} 個沒用到的圖片檔（約 ${mb} MB），要刪除嗎？刪除後無法復原。`, '刪除', '取消', true))) return;
+      await db.removeFiles(list.map(f => f.path));
+      await writeLog(`清理沒用到的圖片：${list.length} 個（約 ${mb} MB）`);
+      toast(`已刪除 ${list.length} 個圖片檔`);
+    } catch (e) { toast('清理失敗：' + e.message, true); }
+    finally { if (t.isConnected) { t.disabled = false; t.textContent = '清理沒用到的圖片'; } }
+  },
   editPurchase: t => { const p = byId('purchases', +t.dataset.id); purchaseForm(p, p.activity_id); },
   copyPurchase: t => {
     const p = byId('purchases', +t.dataset.id);
@@ -905,7 +960,7 @@ const H = {
       await db.update('activities', a.id, { group_list: (a.group_list || []).filter(g => g !== name) });
       await Promise.all(state.data.purchases.filter(p => p.activity_id === a.id && p.group_name === name).map(p => db.update('purchases', p.id, { group_name: '' })));
     });
-    route(true);
+    reload();
   },
 
   logout() { store.del('ctd_user'); me = null; location.hash = '#/'; renderLogin(); },
@@ -922,7 +977,7 @@ const H = {
     if (!(await confirmBox(`確定要刪除成員「${m.code} ${m.name}」嗎？${self ? '這是你自己，刪除後會被登出。' : '他之後就不能登入了。'}`, '刪除', '取消', true))) return;
     await act(`刪除成員：${m.code} ${m.name}`, () => db.remove('members', m.id));
     if (self) return H.logout();
-    route(true);
+    reload();
   }
 };
 
@@ -931,13 +986,13 @@ const C = {
   async status(el) {
     const p = byId('purchases', +el.dataset.id), a = byId('activities', p.activity_id);
     el.className = `status s-${STATUS_COLORS[el.value]}`;
-    try { await act(`狀態改為「${el.value}」：${a?.name}／${p.item || '未填品項'}`, () => db.update('purchases', p.id, { status: el.value })); } catch (e) {}
-    route(true);
+    try { await quickUpdate('purchases', p.id, { status: el.value }, `狀態改為「${el.value}」：${a?.name}／${p.item || '未填品項'}`); } catch (e) {}
+    isVenue() ? render() : reload();
   },
   async reminderDays(el) {
     const n = Number(el.value);
     try { await setSetting('reminder_days', n, `提醒設定：提醒列顯示${n ? ` ${n} 天內` : '全部'}`); toast('已儲存'); } catch (e) {}
-    route(true);
+    reload();
   },
   sortMode(el) { state.sortMode = el.value; store.set('ctd_sort', el.value); render(); },
   filter(el) { state.filter[el.dataset.key] = el.value; render(); }
@@ -965,11 +1020,19 @@ async function addImageFiles(field, files) {
   } catch (e) { toast('上傳失敗：' + e.message, true); render(); }
 }
 
+// 展場模式中不能用的按鈕
+const VENUE_BLOCK = new Set(['addGame', 'addActivity', 'editItem', 'delItem', 'move', 'toggleEdit', 'saveAct', 'rmImg', 'addRem',
+  'addPurchase', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages']);
+
 /* ---------------- 事件綁定 ---------------- */
 app.addEventListener('click', e => {
   const t = e.target.closest('[data-act]');
   if (!t || !app.contains(t)) return;
   if (t.tagName === 'SELECT') return;
+  if (isVenue() && VENUE_BLOCK.has(t.dataset.act)) {
+    e.preventDefault();
+    return toast('展場模式中只能改「狀態」和「已付款」，其他修改請先關閉展場模式', true);
+  }
   if (H[t.dataset.act]) { e.preventDefault(); H[t.dataset.act](t, e); }
 });
 app.addEventListener('change', e => {
@@ -1004,7 +1067,7 @@ app.addEventListener('submit', async e => {
 });
 document.addEventListener('click', e => {
   const img = e.target.closest('img[data-zoom]');
-  if (img) { showLightbox(img.src); return; }
+  if (img) { showLightbox(img.dataset.full || img.src); return; }
   if (!e.target.closest('.amt')) document.querySelectorAll('.amt.open').forEach(x => x.classList.remove('open'));
 });
 // 拖曳圖片：在可放圖片的區域顯示外框
@@ -1057,7 +1120,63 @@ document.addEventListener('keydown', e => {
 
 /* ---------------- 啟動 ---------------- */
 (async function init() {
+  // 讓網頁可以離線打開（只在正式網址上啟用）
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   try { db = USE_CLOUD ? await makeCloudDB() : makeLocalDB(); }
   catch (e) { return showError(e); }
   route();
 })();
+
+/* ---------------- 拖曳排序（編輯模式） ---------------- */
+async function enableDragSort() {
+  const el = document.querySelector('.grid[data-sortkind]');
+  if (!el || el.dataset.sortReady) return;
+  el.dataset.sortReady = '1';
+  try { await loadScript(LIB.sortable); } catch (e) { return; }   // 載不到就只能用 ◀ ▶
+  if (!el.isConnected) return;
+  const kind = el.dataset.sortkind, table = TABLE[kind];
+  window.Sortable.create(el, {
+    animation: 150,
+    delay: 400, delayOnTouchOnly: true,    // 手機要長按約半秒才會開始拖
+    filter: '.card-ctrl', preventOnFilter: false,
+    ghostClass: 'drag-ghost', chosenClass: 'drag-chosen',
+    async onEnd() {
+      const ids = [...el.children].map(c => +c.dataset.sortid);
+      const changes = ids.map((id, k) => ({ id, k })).filter(({ id, k }) => (byId(table, id)?.sort ?? -1) !== k);
+      if (!changes.length) return;
+      const moved = byId(table, ids.find((id, k) => (byId(table, id)?.sort ?? -1) !== k));
+      try {
+        await act(`調整順序：${moved?.name || ''}`, () => Promise.all(changes.map(({ id, k }) => db.update(table, id, { sort: k }))));
+      } catch (e) {}
+      reload();
+    }
+  });
+}
+
+/* ---------------- 展場模式：開啟前的確認 ---------------- */
+function openVenueDialog() {
+  openModal({
+    title: '開啟展場模式',
+    saveText: '開啟',
+    body: `<p>開啟後，網頁<b>不會連網路</b>，直接顯示手機裡存好的資料，畫面切換比較快。</p>
+      <ul class="small">
+        <li>只能改「狀態」和「已付款」，修改會先存在手機裡</li>
+        <li>回到網路好的地方，按上方的「手動更新」才會上傳</li>
+        <li>開著的時候看不到朋友的新修改</li>
+      </ul>
+      <label class="check"><input type="checkbox" name="preload" checked> 先下載全部圖片到手機（建議在網路好的地方做）</label>
+      <p class="muted small" id="venue-progress"></p>`,
+    onSave: async f => {
+      const prog = f.querySelector('#venue-progress');
+      if (!isVenue()) {
+        prog.textContent = '先抓最新資料…';
+        try { await fetchAll(); } catch (e) { prog.textContent = '抓不到最新資料，會使用手機裡目前的資料'; }
+      }
+      if (f.elements.preload.checked) {
+        const r = await preloadImages((d, n) => { prog.textContent = `下載圖片中… ${d} / ${n}`; });
+        if (r.fail) toast(`有 ${r.fail} 張圖片下載失敗，離線時可能看不到`, true);
+      }
+      await setVenue(true);
+    }
+  });
+}
