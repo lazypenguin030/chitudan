@@ -353,7 +353,7 @@ function guideListHTML(g) {
     return `<article class="guide ${open ? 'open' : ''}">
       <header class="guide-head" data-act="toggleGuide" data-id="${x.id}">
         <span class="caret">${open ? '▾' : '▸'}</span><b class="guide-title">${esc(x.title)}</b>
-        <span class="meta">${x.power ? `推薦戰力 ${esc(x.power)}` : ''}${x.power && x.level ? '　' : ''}${x.level ? `限制等級 ${esc(x.level)}` : ''}${q ? `　<span class="tag-cat">${esc(catName(x.category_id))}</span>` : ''}</span>
+        <span class="meta">${q ? `<span class="tag-cat">${esc(catName(x.category_id))}</span>` : ''}</span>
         <button class="btn small" data-act="editGuide" data-id="${x.id}">編輯</button>
       </header>
       ${open ? `<div class="guide-body">${battles.map((b, i) => `<section class="battle">
@@ -427,8 +427,6 @@ function guideForm(guide, gid) {
         <label class="full">關卡名稱<input name="title" value="${esc(guide?.title || '')}" placeholder="例如：謎題再臨_幻影、線索調查_布偶" required></label>
         <label>分類<select name="category">${cats.map(c => `<option value="${c.id}" ${c.id === catSel ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="__new__" ${cats.length ? '' : 'selected'}>＋ 新增分類…</option></select></label>
         <label class="newcat ${cats.length ? 'hide' : ''}">新分類名稱<input name="newcat" placeholder="例如：魔法檢定所"></label>
-        <label>推薦戰力（可不填）<input name="power" value="${esc(guide?.power || '')}"></label>
-        <label>限制等級（可不填）<input name="level" value="${esc(guide?.level || '')}"></label>
       </div>
       <div id="battles"></div>
       <button type="button" class="btn small" data-addbattle>＋ 新增一場戰鬥</button>
@@ -485,7 +483,7 @@ function guideForm(guide, gid) {
         for (const im of b.images) urls.push(im.url || await db.upload(im.file));
         if (b.name.trim() || b.content.trim() || urls.length) out.push({ name: b.name.trim(), content: b.content.replace(/\s+$/, ''), images: urls });
       }
-      const row = { title, category_id: catId, power: f.elements.power.value.trim(), level: f.elements.level.value.trim(), battles: out.length ? out : [{ name: '', content: '', images: [] }] };
+      const row = { title, category_id: catId, battles: out.length ? out : [{ name: '', content: '', images: [] }] };
       if (guide) {
         const patch = diffPatch(guide, row);
         if (!Object.keys(patch).length) { toast('沒有修改'); return; }
@@ -1125,10 +1123,10 @@ const H = {
   venueOn: () => openVenueDialog(),
   async venueOff() { await setVenue(false); },
   async importExcel() {
-    try { await loadScript('excel.js?v=5'); openImport(); } catch (e) { toast(e.message, true); }
+    try { await loadScript('excel.js?v=6'); openImport(); } catch (e) { toast(e.message, true); }
   },
   async exportExcel() {
-    try { await loadScript('excel.js?v=5'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
+    try { await loadScript('excel.js?v=6'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
   },
   async cleanImages(t) {
     t.disabled = true; t.textContent = '檢查中…';
