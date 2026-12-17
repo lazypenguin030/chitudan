@@ -13,7 +13,8 @@ const LIB = {
   sortable: 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js',
   xlsx: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'
 };
-const DATA_TABLES = ['members', 'games', 'activities', 'reminders', 'purchases', 'app_settings'];
+const DATA_TABLES = ['members', 'games', 'activities', 'reminders', 'purchases', 'app_settings', 'guide_categories', 'guides'];
+const OPTIONAL_TABLES = new Set(['app_settings', 'guide_categories', 'guides']);   // 讀不到也不影響主要功能
 const LOG_KEEP = 100;                 // 修改紀錄只保留最近 100 筆
 const CACHE_KEY = USE_CLOUD ? 'ctd_cache_v1' : 'ctd_cache_demo';
 
@@ -67,7 +68,7 @@ function makeLocalDB() {
   if (!data) { data = seedDemo(); store.set(KEY, data); }
   DATA_TABLES.concat('logs').forEach(t => { if (!data[t]) data[t] = []; });
   const save = () => { if (!store.set(KEY, data)) throw new Error('瀏覽器空間不足（試用模式只能放少量圖片）'); };
-  const children = { games: [['activities', 'game_id']], activities: [['reminders', 'activity_id'], ['purchases', 'activity_id']] };
+  const children = { games: [['activities', 'game_id'], ['guide_categories', 'game_id'], ['guides', 'game_id']], activities: [['reminders', 'activity_id'], ['purchases', 'activity_id']], guide_categories: [['guides', 'category_id']] };
   const cascade = (table, id) => (children[table] || []).forEach(([t, col]) => {
     data[t].filter(r => r[col] === id).forEach(r => cascade(t, r.id));
     data[t] = data[t].filter(r => r[col] !== id);
@@ -174,6 +175,9 @@ function seedDemo() {
       P({ id: 12, activity_id: 7, status: '失敗', buyer: '我', agent: '代購者A', item: '杯墊', amount: 200 })
     ],
     app_settings: [],
+    guide_categories: [{ id: 13, game_id: 4, name: '範例分類', sort: 0 }],
+    guides: [{ id: 14, game_id: 4, category_id: 13, title: '範例關卡', power: '51,252', level: '50', sort: 0,
+      battles: [{ name: '', images: [], content: '• 建議兩補（一奶、一星布）\n• 4CD 角色佳\n\nT02、12……3 防禦\nT05、15……2,4 防禦、1,3,5 大招\nT09……2,4 先大招、1,3,5 再大招' }] }],
     logs: []
   };
 }
@@ -195,7 +199,7 @@ function saveCache() { store.set(CACHE_KEY, { at: net.at, data: state.data }); }
 
 async function fetchAll() {
   const rows = await Promise.all(DATA_TABLES.map(t => db.list(t).catch(e => {
-    if (t === 'app_settings') return [];  // 設定表讀不到不影響主要功能
+    if (OPTIONAL_TABLES.has(t)) return [];
     throw e;
   })));
   DATA_TABLES.forEach((t, i) => { state.data[t] = rows[i] || []; });
@@ -296,25 +300,39 @@ async function setVenue(on) {
   updateNetbar(); render();
 }
 
-// 開啟展場模式前：先把圖片下載到手機裡
-async function preloadImages(onProgress) {
-  const urls = new Set();
-  const addFull = u => { if (u) { urls.add(u); urls.add(thumbUrl(u)); } };
-  state.data.games.forEach(g => g.cover && urls.add(thumbUrl(g.cover)));
-  state.data.activities.forEach(a => {
-    if (a.cover) urls.add(thumbUrl(a.cover));
-    (a.product_images || []).forEach(addFull);
-    (a.wanted_images || []).forEach(addFull);
-  });
-  state.data.purchases.forEach(p => addFull(p.screenshot));
-  const list = [...urls].filter(u => /^https?:/.test(u));
+// 某個活動、某個遊戲的攻略要下載哪些圖片（原圖＋縮圖）
+const withThumb = u => u ? [u, thumbUrl(u)] : [];
+function activityImageUrls(a) {
+  const out = [...withThumb(a.cover), ...(a.product_images || []).flatMap(withThumb), ...(a.wanted_images || []).flatMap(withThumb)];
+  state.data.purchases.filter(p => p.activity_id === a.id).forEach(p => out.push(...withThumb(p.screenshot)));
+  return [...new Set(out)].filter(u => /^https?:/.test(u));
+}
+function guideImageUrls(gameId) {
+  return [...new Set(state.data.guides.filter(g => g.game_id === gameId).flatMap(g => imagesOfGuide(g).flatMap(withThumb)))].filter(u => /^https?:/.test(u));
+}
+const imageCount = urls => urls.filter(u => !/_t\.jpg$/.test(u)).length;   // 張數只算原圖
+// 已經存在手機裡的有幾張
+async function cachedCount(urls) {
+  if (!('caches' in window)) return 0;
+  try {
+    const c = await caches.open('images-v1');
+    const hits = await Promise.all(urls.filter(u => !/_t\.jpg$/.test(u)).map(u => c.match(u)));
+    return hits.filter(Boolean).length;
+  } catch (e) { return 0; }
+}
+// 下載圖片（已經下載過的跳過）
+async function preloadImages(urls, onProgress) {
+  let cache = null;
+  try { cache = 'caches' in window ? await caches.open('images-v1') : null; } catch (e) {}
+  const todo = [];
+  for (const u of urls) { if (!(cache && await cache.match(u))) todo.push(u); }
   let done = 0, fail = 0;
-  for (let i = 0; i < list.length; i += 6) {
-    await Promise.all(list.slice(i, i + 6).map(u => fetch(u, { mode: 'no-cors' }).catch(() => { fail++; })));
-    done = Math.min(list.length, i + 6);
-    onProgress && onProgress(done, list.length);
+  for (let i = 0; i < todo.length; i += 6) {
+    await Promise.all(todo.slice(i, i + 6).map(u => fetch(u, { mode: 'no-cors' }).catch(() => { fail++; })));
+    done = Math.min(todo.length, i + 6);
+    onProgress && onProgress(done, todo.length);
   }
-  return { total: list.length, fail };
+  return { total: todo.length, skipped: urls.length - todo.length, fail };
 }
 
 /* ---------------- 修改紀錄 ---------------- */
@@ -370,9 +388,11 @@ function imagesOfActivity(a) {
   state.data.purchases.filter(p => p.activity_id === a.id).forEach(p => out.push(...imagesOfPurchase(p)));
   return out.filter(Boolean);
 }
+function imagesOfGuide(g) { return (g && g.battles || []).flatMap(b => b.images || []); }
 function imagesOfGame(g) {
   if (!g) return [];
   const out = [g.cover];
+  state.data.guides.filter(x => x.game_id === g.id).forEach(x => out.push(...imagesOfGuide(x)));
   state.data.activities.filter(a => a.game_id === g.id).forEach(a => out.push(...imagesOfActivity(a)));
   return out.filter(Boolean);
 }
@@ -384,6 +404,7 @@ async function findUnusedImages() {
   state.data.games.forEach(g => mark(g.cover));
   state.data.activities.forEach(a => { mark(a.cover); (a.product_images || []).forEach(mark); (a.wanted_images || []).forEach(mark); });
   state.data.purchases.forEach(p => mark(p.screenshot));
+  state.data.guides.forEach(g => imagesOfGuide(g).forEach(mark));
   const files = await db.listFiles();
   const recent = Date.now() - 10 * 60 * 1000;   // 10 分鐘內上傳的先不刪（可能有人正在編輯還沒儲存）
   return files.filter(f => !used.has(f.path) && !(/^v2\/(\d+)-/.test(f.path) && +f.path.match(/^v2\/(\d+)-/)[1] > recent));

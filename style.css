@@ -290,3 +290,83 @@ details.imp-section h4 { margin-top: 10px; }
 .modal.confirm { width: min(400px, calc(100vw - 32px)); }
 .modal-body { min-width: 0; }
 @media (max-width: 560px) { .overlay:not(.top) .modal, .overlay:not(.top) .modal.wide { width: 100vw; } }
+
+/* ---- 購買詳情：總金額、編輯模式 ---- */
+.edit-panel { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; background: var(--accent-soft); padding: 8px 12px; border-radius: 8px; margin-bottom: 10px; font-size: 14px; }
+.edit-panel select { border: 1.5px solid var(--line); border-radius: 8px; padding: 5px 8px; background: #fff; margin-left: 4px; }
+.ptable td.subtotal { text-align: right; vertical-align: middle; background: #fbf8f3; border-left: 1px solid var(--line); border-right: 1px solid var(--line); white-space: nowrap; font-size: 15px; }
+.ptable tr.not-counted td:not(.subtotal) { opacity: .55; }
+.ptable tr.not-counted td:first-child { opacity: 1; }
+.group-row .sub-m { display: none; }
+.total-row td { background: #f3efe8; border-top: 2px solid var(--ink); text-align: right; padding: 10px 8px; font-size: 15px; }
+.total-row b { font-size: 17px; margin: 0 6px; }
+@media (max-width: 700px) {
+  .ptable td.subtotal { display: none; }
+  .group-row .sub-m { display: inline; float: right; font-weight: 700; }
+  .ptable tfoot, .ptable tfoot tr, .ptable tfoot td { display: block; width: 100%; }
+  .total-row td { border-radius: 10px; text-align: left; }
+}
+
+/* ---- 遊戲頁分頁 ---- */
+.tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--ink); margin-bottom: 16px; }
+.tab { border: 2px solid transparent; border-bottom: 0; background: none; padding: 8px 18px; font-size: 16px; font-weight: 700; color: var(--muted);
+  cursor: pointer; border-radius: 10px 10px 0 0; margin-bottom: -2px; }
+.tab small { font-weight: 400; font-size: 12px; }
+.tab.on { color: var(--ink); background: var(--bg); border-color: var(--ink); }
+.tab:not(.on):hover { color: var(--accent); }
+
+/* ---- 遊戲攻略 ---- */
+.guide-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.cat-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.cat { border: 1.5px solid var(--ink); background: #fff; border-radius: 999px; padding: 6px 14px; font-size: 14px; cursor: pointer; color: var(--ink); }
+.cat small { color: var(--muted); }
+.cat.on { background: var(--ink); color: #fff; } .cat.on small { color: #ddd; }
+.cat.add { border-style: dashed; color: var(--muted); }
+.cat-edit { margin-left: 4px; padding: 0 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); }
+.guide-search { border: 1.5px solid var(--ink); border-radius: 8px; padding: 7px 10px; min-width: 240px; flex: 0 1 320px; background: #fff; }
+.guide { background: #fff; border: 2px solid var(--ink); border-radius: var(--radius); margin-bottom: 12px; overflow: hidden; }
+.guide-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; flex-wrap: wrap; }
+.guide-head:hover { background: #fbf8f3; }
+.guide-head .caret { color: var(--muted); width: 12px; }
+.guide-title { font-size: 16px; }
+.guide-head .meta { color: var(--muted); font-size: 13px; flex: 1; }
+.tag-cat { background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 0 6px; }
+.guide-body { border-top: 1px solid var(--line); padding: 12px 16px 6px; }
+.battle { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px dashed var(--line); }
+.battle:last-child { border-bottom: 0; margin-bottom: 0; }
+.battle h4 { margin: 0 0 8px; font-size: 15px; color: var(--accent); }
+.battle-imgs { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
+.battle-imgs img { height: 150px; max-width: 360px; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in; background: #f3f0eb; flex: none; }
+.guide-content { font-size: 15px; line-height: 1.7; }
+.guide-content p { margin: 4px 0; }
+.guide-content ul { margin: 4px 0 8px; padding-left: 22px; }
+.guide-content h5 { margin: 10px 0 4px; font-size: 14px; color: var(--muted); }
+.turns { border-collapse: collapse; margin: 6px 0 10px; font-size: 14.5px; }
+.turns th { text-align: left; white-space: nowrap; padding: 4px 14px 4px 10px; background: #f3efe8; border-bottom: 1px solid #fff; color: var(--ink); font-weight: 700; vertical-align: top; }
+.turns td { padding: 4px 10px; border-bottom: 1px solid var(--line); }
+@media (max-width: 700px) {
+  .guide-search { min-width: 0; flex: 1 1 100%; }
+  .battle-imgs img { height: 120px; }
+  .turns th { white-space: normal; max-width: 40vw; }
+}
+
+/* 攻略編輯視窗 */
+.battle-edit { border: 1.5px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+.battle-edit.active { border-color: var(--accent); }
+.battle-edit .row { display: flex; gap: 8px; margin-bottom: 8px; }
+.battle-edit .row input { flex: 1; }
+.battle-edit textarea { font-family: inherit; line-height: 1.6; }
+.bimgs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; padding: 4px; border: 2px dashed transparent; border-radius: 8px; }
+.bthumb { position: relative; width: 96px; height: 96px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #f3f0eb; }
+.bthumb img { width: 100%; height: 100%; object-fit: contain; }
+.bthumb button { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; line-height: 1; }
+.modal label.bthumb.add { display: grid; place-items: center; border-style: dashed; color: var(--muted); cursor: pointer; margin: 0; font-size: 13px; }
+.form-grid .hide, .newcat.hide { display: none; }
+
+/* 展場模式勾選 */
+.venue-pick { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+.vp-game { padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.vp-game:last-child { border-bottom: 0; }
+.modal .vp-g { margin-bottom: 4px; font-size: 15px; }
+.vp-items { padding-left: 26px; display: flex; flex-direction: column; }
+.modal .vp-items label.check { margin-bottom: 2px; padding-bottom: 2px; font-size: 14px; align-self: start; }

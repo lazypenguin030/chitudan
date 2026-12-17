@@ -10,7 +10,8 @@ const TRADE_TYPES = ['收', '換', '售'];
 const SELLERS = ['官方', '代購'];
 const VERSIONS = ['台版', '日版'];
 const DONE = ['已交貨', '失敗'];            // 這兩種狀態不再提醒
-const SORT_MODES = { group: '手動群組', date: '依交貨時間', agent: '依代購商' };
+const SUM_MODES = { agent: '按代購商', group: '按群組', date: '按交貨時間', all: '全部加總' };   // 排列方式＝加總方式
+const COUNTED = ['成功', '已交貨'];   // 只有真的買到的才算進總金額
 const KIND_CLASS = { '提醒': 'note', '交貨': 'deliver', '付款': 'pay', '付款＋交貨': 'mix' };
 const REMINDER_DAY_OPTIONS = [7, 14, 30, 60, 0];   // 0 = 全部顯示
 const DEFAULT_REMINDER_DAYS = 0;
@@ -38,7 +39,9 @@ const preorderText = p => { if (!p) return '—'; const [y, m] = p.split('-'); r
 
 /* ---------------- 程式狀態 ---------------- */
 const state = {
-  data: { members: [], games: [], activities: [], reminders: [], purchases: [], app_settings: [] },
+  data: { members: [], games: [], activities: [], reminders: [], purchases: [], app_settings: [], guide_categories: [], guides: [] },
+  guideQ: '',             // 攻略搜尋文字
+  openGuides: new Set(),  // 展開中的攻略
   editMode: false,
   draft: null,        // 活動頁「編輯中」的暫存資料
   pageDirty: false,   // 頁面有沒有未儲存的修改
@@ -48,7 +51,8 @@ const state = {
   flashId: null,      // 剛儲存的購買紀錄（畫面上閃一下）
   filter: { status: '', trade_type: '', buyer: '' },
   showFilter: false,
-  sortMode: store.get('ctd_sort', 'group')
+  sortMode: store.get('ctd_sort2', 'agent'),   // 預設按代購商
+  tableEdit: false    // 購買詳情的「編輯」有沒有打開
 };
 const isDirty = () => state.pageDirty || state.modalDirty;
 let db = null, me = null, modalCloser = null;
@@ -116,6 +120,7 @@ async function processImageDeletes() {
   state.data.games.forEach(g => used.add(g.cover));
   state.data.activities.forEach(a => { used.add(a.cover); (a.product_images || []).forEach(u => used.add(u)); (a.wanted_images || []).forEach(u => used.add(u)); });
   state.data.purchases.forEach(p => used.add(p.screenshot));
+  state.data.guides.forEach(g => imagesOfGuide(g).forEach(u => used.add(u)));
   const del = [...new Set(pendingImageDeletes)].filter(u => !used.has(u));
   pendingImageDeletes = [];
   await deleteImages(del);
@@ -158,7 +163,8 @@ window.addEventListener('hashchange', async () => {
   }
   lastHash = location.hash;
   state.editMode = false; state.draft = null; state.pageDirty = false;
-  state.filter = { status: '', trade_type: '', buyer: '' }; state.showFilter = false;
+  state.filter = { status: '', trade_type: '', buyer: '' }; state.showFilter = false; state.tableEdit = false;
+  if (!state.keepGuideQ) state.guideQ = ''; state.keepGuideQ = false;
   await route();
   window.scrollTo(0, 0);
 });
@@ -294,15 +300,210 @@ function renderHome() {
 }
 
 /* ---------------- 遊戲頁（活動列表） ---------------- */
+// 遊戲頁分成「周邊活動」「遊戲攻略」兩個分頁，網頁會記住上次看的是哪一頁
+const gameTab = id => (store.get('ctd_tab', {})[id]) || 'acts';
 function renderGame(id) {
   const g = byId('games', id); if (!g) return notFound();
   const acts = state.data.activities.filter(a => a.game_id === id).sort(bySort);
-  app.innerHTML = topbar([{ text: g.name }], addBtn('新增活動', 'addActivity') + editBtn()) + `
+  const tab = gameTab(id);
+  const nGuides = state.data.guides.filter(x => x.game_id === id).length;
+  const buttons = tab === 'guides' ? addBtn('新增攻略', 'addGuide') + editBtn() : addBtn('新增活動', 'addActivity') + editBtn();
+  app.innerHTML = topbar([{ text: g.name }], buttons) + `
     <main class="page">
       ${reminderBar(collectReminders(acts.map(a => a.id)), {})}
-      ${editHint()}
-      ${acts.length ? grid(acts, 'activity') : empty('還沒有活動，按右上角「新增活動」開始吧！')}
+      <div class="tabs">
+        <button class="tab ${tab === 'acts' ? 'on' : ''}" data-act="gameTab" data-tab="acts">周邊活動 <small>${acts.length}</small></button>
+        <button class="tab ${tab === 'guides' ? 'on' : ''}" data-act="gameTab" data-tab="guides">遊戲攻略 <small>${nGuides}</small></button>
+      </div>
+      ${tab === 'guides' ? guidesHTML(g) : `${editHint()}${acts.length ? grid(acts, 'activity') : empty('還沒有活動，按右上角「新增活動」開始吧！')}`}
     </main>`;
+}
+
+/* ---------------- 遊戲攻略 ---------------- */
+const guideCats = gid => state.data.guide_categories.filter(c => c.game_id === gid).sort(bySort);
+function currentCat(gid) {
+  const cats = guideCats(gid), saved = store.get('ctd_gcat', {})[gid];
+  return cats.find(c => c.id === saved) ? saved : cats[0]?.id ?? null;
+}
+function guidesHTML(g) {
+  const cats = guideCats(g.id), cur = currentCat(g.id), E = state.editMode;
+  const count = cid => state.data.guides.filter(x => x.category_id === cid).length;
+  return `<div class="guide-bar">
+      <div class="cat-chips">
+        ${cats.map(c => `<button class="cat ${c.id === cur && !state.guideQ ? 'on' : ''}" data-act="guideCat" data-id="${c.id}">${esc(c.name)} <small>${count(c.id)}</small>${E ? ` <span class="cat-edit" data-act="editCat" data-id="${c.id}" title="改名或刪除">✎</span>` : ''}</button>`).join('')}
+        <button class="cat add" data-act="addCat">＋ 新增分類</button>
+      </div>
+      <input class="guide-search" type="search" placeholder="🔍 搜尋關卡、戰鬥或內容…" value="${esc(state.guideQ)}" data-guide-search="${g.id}">
+    </div>
+    ${E ? '<div class="edit-hint">編輯模式：點分類旁的 ✎ 可以改名或刪除分類。<button class="btn small" data-act="toggleEdit">完成</button></div>' : ''}
+    <div id="guide-list">${guideListHTML(g)}</div>`;
+}
+function guideListHTML(g) {
+  const q = state.guideQ.trim().toLowerCase();
+  let list = state.data.guides.filter(x => x.game_id === g.id);
+  if (q) list = list.filter(x => [x.title, x.power, x.level, ...(x.battles || []).flatMap(b => [b.name, b.content])].some(t => String(t || '').toLowerCase().includes(q)));
+  else { const cur = currentCat(g.id); list = list.filter(x => x.category_id === cur); }
+  list.sort(bySort);
+  if (!guideCats(g.id).length) return empty('還沒有攻略。先按「＋ 新增分類」建立分類（例如：魔法檢定所），再按右上角「新增攻略」。');
+  if (!list.length) return empty(q ? `找不到和「${esc(state.guideQ)}」有關的攻略` : '這個分類還沒有攻略，按右上角「新增攻略」開始吧！');
+  const catName = id => state.data.guide_categories.find(c => c.id === id)?.name || '';
+  return list.map(x => {
+    const open = q || state.openGuides.has(x.id);
+    const battles = x.battles || [];
+    return `<article class="guide ${open ? 'open' : ''}">
+      <header class="guide-head" data-act="toggleGuide" data-id="${x.id}">
+        <span class="caret">${open ? '▾' : '▸'}</span><b class="guide-title">${esc(x.title)}</b>
+        <span class="meta">${x.power ? `推薦戰力 ${esc(x.power)}` : ''}${x.power && x.level ? '　' : ''}${x.level ? `限制等級 ${esc(x.level)}` : ''}${q ? `　<span class="tag-cat">${esc(catName(x.category_id))}</span>` : ''}</span>
+        <button class="btn small" data-act="editGuide" data-id="${x.id}">編輯</button>
+      </header>
+      ${open ? `<div class="guide-body">${battles.map((b, i) => `<section class="battle">
+          ${battles.length > 1 || b.name ? `<h4>${esc(b.name || `Battle ${i + 1}`)}</h4>` : ''}
+          ${(b.images || []).length ? `<div class="battle-imgs">${b.images.map(u => `<img src="${esc(thumbUrl(u))}" data-full="${esc(u)}" data-zoom alt="攻略截圖" loading="lazy">`).join('')}</div>` : ''}
+          <div class="guide-content">${formatGuide(b.content)}</div>
+        </section>`).join('')}</div>` : ''}
+    </article>`;
+  }).join('');
+}
+
+// 把貼上的筆記自動排版：「•」開頭變重點清單、「T02、12……」「04 坦大」變回合操作表
+function formatGuide(text) {
+  let html = '', list = [], turns = [];
+  const flush = () => {
+    if (list.length) { html += `<ul>${list.map(x => `<li>${x}</li>`).join('')}</ul>`; list = []; }
+    if (turns.length) { html += `<table class="turns">${turns.map(([a, b]) => `<tr><th>${a}</th><td>${b}</td></tr>`).join('')}</table>`; turns = []; }
+  };
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const l = raw.trim();
+    let m;
+    if (!l || /^[-=—_~\s]{3,}$/.test(l)) { flush(); continue; }
+    if ((m = l.match(/^[-=]{3,}\s*(.+?)\s*[-=]{3,}$/))) { flush(); html += `<h5>${esc(m[1])}</h5>`; continue; }
+    if ((m = l.match(/^[•・●▪◦*‧]\s*(?:[•・●‧]\s*)*(.+)$/))) { if (turns.length) flush(); list.push(esc(m[1])); continue; }
+    if ((m = l.match(/^((?:T?\d+\s*[、,，]?\s*)+?)\s*(?:…+|\.{2,}|：|:)\s*(.+)$/i)) || (m = l.match(/^(T?\d{1,3})\s+(.+)$/i))) {
+      if (list.length) flush(); turns.push([esc(m[1].replace(/[、,，\s]+$/, '')), esc(m[2])]); continue;
+    }
+    flush(); html += `<p>${esc(l)}</p>`;
+  }
+  flush();
+  return html;
+}
+
+// 新增／修改分類
+function catForm(cat, gid) {
+  const n = cat ? state.data.guides.filter(x => x.category_id === cat.id).length : 0;
+  openModal({
+    title: cat ? '修改分類' : '新增分類',
+    body: `<label>分類名稱<input name="title" value="${esc(cat?.name || '')}" placeholder="例如：魔法檢定所、忘卻遺跡" required></label>
+      ${cat ? `<p class="muted small">刪除分類會連同裡面的 ${n} 篇攻略一起刪除。</p>` : ''}`,
+    onSave: async f => {
+      const name = f.elements.title.value.trim();
+      if (!name) { toast('請填寫分類名稱', true); return false; }
+      const game = byId('games', gid);
+      if (cat) await act(`修改攻略分類：${game?.name}／${name}`, () => db.update('guide_categories', cat.id, { name }));
+      else {
+        const created = await act(`新增攻略分類：${game?.name}／${name}`, () => db.insert('guide_categories', { game_id: gid, name, sort: guideCats(gid).length }));
+        const m = store.get('ctd_gcat', {}); m[gid] = created.id; store.set('ctd_gcat', m);
+      }
+      toast('已儲存');
+    },
+    onDelete: cat ? async () => {
+      const imgs = state.data.guides.filter(x => x.category_id === cat.id).flatMap(imagesOfGuide);
+      await act(`刪除攻略分類：${byId('games', gid)?.name}／${cat.name}（含 ${n} 篇攻略）`, () => db.remove('guide_categories', cat.id));
+      queueImageDelete(imgs);
+    } : null
+  });
+}
+
+// 新增／修改攻略：一關可以有好幾場戰鬥，每場有名稱、截圖、內容
+function guideForm(guide, gid) {
+  const cats = guideCats(gid);
+  const battles = JSON.parse(JSON.stringify(guide?.battles?.length ? guide.battles : [{ name: '', images: [], content: '' }]))
+    .map(b => ({ name: b.name || '', content: b.content || '', images: (b.images || []).map(url => ({ url })) }));
+  let active = 0;
+  const catSel = guide?.category_id ?? currentCat(gid);
+  openModal({
+    title: guide ? '修改攻略' : '新增攻略',
+    wide: true,
+    body: `<div class="form-grid">
+        <label class="full">關卡名稱<input name="title" value="${esc(guide?.title || '')}" placeholder="例如：謎題再臨_幻影、線索調查_布偶" required></label>
+        <label>分類<select name="category">${cats.map(c => `<option value="${c.id}" ${c.id === catSel ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="__new__" ${cats.length ? '' : 'selected'}>＋ 新增分類…</option></select></label>
+        <label class="newcat ${cats.length ? 'hide' : ''}">新分類名稱<input name="newcat" placeholder="例如：魔法檢定所"></label>
+        <label>推薦戰力（可不填）<input name="power" value="${esc(guide?.power || '')}"></label>
+        <label>限制等級（可不填）<input name="level" value="${esc(guide?.level || '')}"></label>
+      </div>
+      <div id="battles"></div>
+      <button type="button" class="btn small" data-addbattle>＋ 新增一場戰鬥</button>
+      <p class="muted small">內容可以把筆記整段貼上：「•」開頭會變成重點，「T02、12……3防禦」或「04 坦大」會排成回合表。截圖可以拖曳進來，或點一下那場戰鬥後按 Ctrl+V 貼上。</p>`,
+    onMount: f => {
+      const box = f.querySelector('#battles');
+      const draw = () => {
+        box.innerHTML = battles.map((b, i) => `<div class="battle-edit ${i === active ? 'active' : ''}" data-bi="${i}">
+          <div class="row"><input data-bname="${i}" value="${esc(b.name)}" placeholder="戰鬥名稱（只有一場可以不填），例如：Battle 1（小貘妖）">
+            ${battles.length > 1 ? `<button type="button" class="btn small danger" data-delbattle="${i}">刪除這場</button>` : ''}</div>
+          <div class="bimgs dropzone" data-bimgs="${i}">${b.images.map((im, k) => `<div class="bthumb"><img src="${esc(im.url ? thumbUrl(im.url) : im.preview)}" alt=""><button type="button" data-delimg="${i}:${k}" aria-label="移除">×</button></div>`).join('')}
+            <label class="bthumb add">＋ 截圖<input type="file" accept="image/*" multiple hidden data-addimg-b="${i}"></label></div>
+          <textarea data-bcontent="${i}" rows="7" placeholder="把筆記貼進來，例如：&#10;• 建議兩補（一奶、一星布）&#10;T02、12……3防禦">${esc(b.content)}</textarea>
+        </div>`).join('');
+      };
+      const addFiles = (i, files) => { files.forEach(file => battles[i].images.push({ file, preview: URL.createObjectURL(file) })); state.modalDirty = true; draw(); };
+      draw();
+      box.addEventListener('input', e => {
+        const t = e.target;
+        if (t.dataset.bname !== undefined) battles[+t.dataset.bname].name = t.value;
+        if (t.dataset.bcontent !== undefined) battles[+t.dataset.bcontent].content = t.value;
+      });
+      box.addEventListener('change', e => { const t = e.target; if (t.dataset.addimgB !== undefined && t.files.length) addFiles(+t.dataset.addimgB, [...t.files]); });
+      box.addEventListener('click', e => {
+        const t = e.target;
+        if (t.dataset.delimg) { const [i, k] = t.dataset.delimg.split(':').map(Number); battles[i].images.splice(k, 1); state.modalDirty = true; draw(); }
+        else if (t.dataset.delbattle) { battles.splice(+t.dataset.delbattle, 1); active = 0; state.modalDirty = true; draw(); }
+      });
+      box.addEventListener('pointerdown', e => {
+        const be = e.target.closest('[data-bi]'); if (!be || +be.dataset.bi === active) return;
+        active = +be.dataset.bi; box.querySelectorAll('.battle-edit').forEach(x => x.classList.toggle('active', +x.dataset.bi === active));
+      });
+      box.addEventListener('drop', e => { const z = e.target.closest('[data-bimgs]'); const files = imageFilesFrom(e.dataTransfer); if (z && files.length) { e.preventDefault(); e.stopPropagation(); addFiles(+z.dataset.bimgs, files); } });
+      f.querySelector('[data-addbattle]').addEventListener('click', () => { battles.push({ name: '', images: [], content: '' }); active = battles.length - 1; state.modalDirty = true; draw(); });
+      f.elements.category.addEventListener('change', () => f.querySelector('.newcat').classList.toggle('hide', f.elements.category.value !== '__new__'));
+      state.modalPasteMany = files => addFiles(active, files);   // Ctrl+V 貼到目前點選的那場戰鬥
+    },
+    onSave: async f => {
+      const title = f.elements.title.value.trim();
+      if (!title) { toast('請填寫關卡名稱', true); return false; }
+      let catId = f.elements.category.value;
+      const game = byId('games', gid);
+      if (catId === '__new__') {
+        const name = f.elements.newcat.value.trim();
+        if (!name) { toast('請填寫新分類名稱', true); return false; }
+        const created = await act(`新增攻略分類：${game?.name}／${name}`, () => db.insert('guide_categories', { game_id: gid, name, sort: cats.length }));
+        catId = created.id;
+      }
+      catId = Number(catId);
+      // 上傳新加的截圖
+      const out = [];
+      for (const b of battles) {
+        const urls = [];
+        for (const im of b.images) urls.push(im.url || await db.upload(im.file));
+        if (b.name.trim() || b.content.trim() || urls.length) out.push({ name: b.name.trim(), content: b.content.replace(/\s+$/, ''), images: urls });
+      }
+      const row = { title, category_id: catId, power: f.elements.power.value.trim(), level: f.elements.level.value.trim(), battles: out.length ? out : [{ name: '', content: '', images: [] }] };
+      if (guide) {
+        const patch = diffPatch(guide, row);
+        if (!Object.keys(patch).length) { toast('沒有修改'); return; }
+        await act(`修改攻略：${game?.name}／${title}`, () => db.update('guides', guide.id, patch));
+        const keep = new Set(out.flatMap(b => b.images));
+        queueImageDelete(imagesOfGuide(guide).filter(u => !keep.has(u)));
+      } else {
+        const created = await act(`新增攻略：${game?.name}／${title}`, () => db.insert('guides', { ...row, game_id: gid, sort: state.data.guides.filter(x => x.category_id === catId).length }));
+        state.openGuides.add(created.id);
+      }
+      const m = store.get('ctd_gcat', {}); m[gid] = catId; store.set('ctd_gcat', m);
+      toast('已儲存');
+    },
+    onDelete: guide ? async () => {
+      await act(`刪除攻略：${byId('games', gid)?.name}／${guide.title}`, () => db.remove('guides', guide.id));
+      queueImageDelete(imagesOfGuide(guide));
+    } : null
+  });
 }
 
 /* ---------------- 活動詳情頁 ---------------- */
@@ -361,26 +562,34 @@ function gallery(field, urls, E) {
   </div>`;
 }
 
+// 只算「成功」「已交貨」的金額
+const sumOf = rows => rows.reduce((t, p) => t + (COUNTED.includes(p.status) && p.amount !== null && p.amount !== undefined && p.amount !== '' ? Number(p.amount) : 0), 0);
+
 function purchaseSection(a) {
   const all = state.data.purchases.filter(p => p.activity_id === a.id);
   const f = state.filter;
   const hasFilter = f.status || f.trade_type || f.buyer;
   const list = all.filter(p => (!f.status || p.status === f.status) && (!f.trade_type || p.trade_type === f.trade_type) && (!f.buyer || p.buyer === f.buyer));
   const sections = buildSections(list, state.sortMode, a);
+  const E = state.tableEdit, cols = E ? 12 : 11;
   const opt = (arr, val, first) => `<option value="">${first}</option>` + arr.map(o => `<option ${o === val ? 'selected' : ''}>${esc(o)}</option>`).join('');
   const buyers = [...new Set([...state.data.members.map(m => m.name), ...all.map(p => p.buyer).filter(Boolean)])];
+  const counted = list.filter(p => COUNTED.includes(p.status)).length;
 
   return `<section class="block" id="purchases">
     <div class="block-head">
       <h3>購買詳情 <small class="muted">${hasFilter ? `${list.length}／` : ''}${all.length} 筆</small></h3>
       <div class="ptools">
         <button class="btn small ${state.showFilter || hasFilter ? 'on' : ''}" data-act="toggleFilter">篩選 ▾</button>
-        <label class="btn small selwrap">排列方式
-          <select data-change="sortMode">${Object.entries(SORT_MODES).map(([k, v]) => `<option value="${k}" ${k === state.sortMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-        <button class="btn small" data-act="addGroup">新增群組 ＋</button>
+        <button class="btn small ${E ? 'on' : ''}" data-act="toggleTableEdit">${E ? '完成編輯' : '編輯 ✎'}</button>
         <button class="btn small primary" data-act="addPurchase">＋ 新增紀錄</button>
       </div>
     </div>
+    ${E ? `<div class="edit-panel">
+      <label>排列／加總方式 <select data-change="sortMode">${Object.entries(SUM_MODES).map(([k, v]) => `<option value="${k}" ${k === state.sortMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <button class="btn small" data-act="addGroup">新增群組 ＋</button>
+      <span class="muted small">每一列後面可以「編輯」「複製」；要把紀錄放進群組，按「編輯」選群組。</span>
+    </div>` : ''}
     ${state.showFilter ? `<div class="filter-panel">
       <label>狀態 <select data-change="filter" data-key="status">${opt(STATUSES, f.status, '全部')}</select></label>
       <label>類型 <select data-change="filter" data-key="trade_type">${opt(TRADE_TYPES, f.trade_type, '全部')}</select></label>
@@ -388,22 +597,31 @@ function purchaseSection(a) {
       ${hasFilter ? '<button class="btn small" data-act="clearFilter">清除篩選</button>' : ''}
     </div>` : ''}
     ${!all.length ? empty('還沒有購買紀錄，按「新增紀錄」開始吧！') : !list.length ? empty('沒有符合篩選條件的紀錄') : `
-    <div class="table-wrap" data-sk="ptable"><table class="ptable">
-      <thead><tr><th>狀態</th><th>類型</th><th>購買者</th><th>代購商</th><th>品項</th><th>總金額</th><th>付款時間</th><th>預計交貨</th><th>原貼文截圖</th><th>備註</th><th></th></tr></thead>
-      <tbody>${sections.map(s => (s.title ? `<tr class="group-row ${s.pinned ? 'pinned' : ''}"><td colspan="11">${s.pinned ? '📌 ' : ''}${esc(s.title)} <small>${s.rows.length} 筆</small>
-        ${s.deletable ? `<button class="linkbtn" data-act="delGroup" data-name="${esc(s.title)}">刪除群組</button>` : ''}</td></tr>` : '') + s.rows.map(rowHTML).join('')).join('')}
-      </tbody></table></div>`}
+    <div class="table-wrap" data-sk="ptable"><table class="ptable ${E ? 'editing' : ''}">
+      <thead><tr><th>狀態</th><th>類型</th><th>購買者</th><th>代購商</th><th>品項</th><th>金額</th><th>付款時間</th><th>預計交貨</th><th>原貼文截圖</th><th>總金額</th><th>備註</th>${E ? '<th></th>' : ''}</tr></thead>
+      <tbody>${sections.map(s => {
+        const sub = sumOf(s.rows);
+        const head = s.title ? `<tr class="group-row ${s.pinned ? 'pinned' : ''}"><td colspan="${cols}">${s.pinned ? '📌 ' : ''}${esc(s.title)} <small>${s.rows.length} 筆</small>
+          <span class="sub-m">小計 ${money(sub)}</span>
+          ${s.deletable && E ? `<button class="linkbtn" data-act="delGroup" data-name="${esc(s.title)}">刪除群組</button>` : ''}</td></tr>` : '';
+        return head + s.rows.map((p, i) => rowHTML(p, { E, sub: i === 0 ? sub : null, span: s.rows.length })).join('');
+      }).join('')}
+      </tbody>
+      <tfoot><tr class="total-row"><td colspan="${cols}">全部合計 <b>${money(sumOf(list))}</b>
+        <small class="muted">（成功＋已交貨共 ${counted} 筆；失敗、未喊單不算）</small></td></tr></tfoot>
+    </table></div>`}
   </section>`;
 }
 
-// 排列規則：沒填代購商的永遠在最上面，下面才依群組／交貨時間／代購商分類
+// 排列／加總規則：沒填代購商的永遠在最上面，下面才依代購商／群組／交貨時間分組；「全部加總」就全部放一起
 function buildSections(list, mode, a) {
   const dkey = p => p.delivery_date || (p.delivery_month ? p.delivery_month + '-99' : '9999');
   const byDate = (x, y) => dkey(x).localeCompare(dkey(y)) || x.id - y.id;
-  const out = [];
   const noAgent = list.filter(p => !(p.agent || '').trim()).sort(byDate);
-  if (noAgent.length) out.push({ title: '未填代購商', rows: noAgent, pinned: true });
   const rest = list.filter(p => (p.agent || '').trim());
+  if (mode === 'all') return list.length ? [{ title: null, rows: [...noAgent, ...rest.sort(byDate)] }] : [];
+  const out = [];
+  if (noAgent.length) out.push({ title: '未填代購商', rows: noAgent, pinned: true });
   const groups = new Map();
   const add = (k, p) => { if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); };
   let order, fallback = null;
@@ -411,43 +629,44 @@ function buildSections(list, mode, a) {
     fallback = '未填交貨時間';
     rest.forEach(p => add(p.delivery_date ? p.delivery_date.slice(0, 7) : p.delivery_month || fallback, p));
     order = [...groups.keys()].filter(k => k !== fallback).sort();
-  } else if (mode === 'agent') {
-    rest.forEach(p => add(p.agent.trim(), p));
-    order = [...groups.keys()].sort((x, y) => x.localeCompare(y, 'zh-Hant'));
-  } else {
+  } else if (mode === 'group') {
     fallback = '未分組';
     const gs = a.group_list || [];
     rest.forEach(p => add(gs.includes(p.group_name) ? p.group_name : fallback, p));
     order = gs.filter(k => groups.has(k));
+  } else {   // 按代購商
+    rest.forEach(p => add(p.agent.trim(), p));
+    order = [...groups.keys()].sort((x, y) => x.localeCompare(y, 'zh-Hant'));
   }
   if (fallback && groups.has(fallback)) order.push(fallback);
-  const onlyFallback = order.length === 1 && order[0] === fallback && !noAgent.length;
   order.forEach(k => {
     let title = k;
     if (mode === 'date' && k !== fallback) { const [y, m] = k.split('-'); title = `${y} 年 ${+m} 月交貨`; }
-    out.push({ title: onlyFallback ? null : title, rows: groups.get(k).sort(byDate), deletable: mode === 'group' && k !== fallback });
+    out.push({ title, rows: groups.get(k).sort(byDate), deletable: mode === 'group' && k !== fallback });
   });
   return out;
 }
 
-function rowHTML(p) {
+// opt.sub：這一組的小計（只有每組第一列有，會往下合併成一格）
+function rowHTML(p, opt = {}) {
   const c = STATUS_COLORS[p.status] || 'yellow';
   const hasAmt = p.amount !== null && p.amount !== undefined && p.amount !== '';
   const agent = p.agent ? (p.agent_url ? `<a href="${esc(safeUrl(p.agent_url))}" target="_blank" rel="noopener">${esc(p.agent)} ↗</a>` : esc(p.agent)) : '<span class="muted">—</span>';
   const amt = !hasAmt ? '<span class="muted">—</span>'
     : p.amount_note ? `<span class="amt" data-act="amt" tabindex="0">${money(p.amount)} <i>ⓘ</i><span class="tip">${esc(p.amount_note)}</span></span>` : money(p.amount);
-  return `<tr class="prow" data-pid="${p.id}">
+  return `<tr class="prow ${COUNTED.includes(p.status) ? '' : 'not-counted'}" data-pid="${p.id}">
     <td data-label="狀態"><select class="status s-${c}" data-change="status" data-id="${p.id}" aria-label="狀態">${STATUSES.map(s => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
     <td data-label="類型">${esc(p.trade_type || '—')}</td>
     <td data-label="購買者">${esc(p.buyer || '—')}</td>
     <td data-label="代購商">${agent}</td>
     <td data-label="品項" class="item">${esc(p.item || '—')}</td>
-    <td data-label="總金額">${amt}</td>
+    <td data-label="金額">${amt}</td>
     <td data-label="付款時間"><span class="pay-cell">${p.pay_date ? fmtDateY(p.pay_date) : ''}<button class="paidbtn ${p.paid ? 'on' : ''}" data-act="togglePaid" data-id="${p.id}" title="點一下切換">${p.paid ? '已付' : '未付'}</button></span></td>
     <td data-label="預計交貨">${p.delivery_date ? fmtDateY(p.delivery_date) : p.delivery_month ? monthText(p.delivery_month) : '—'}</td>
     <td data-label="原貼文截圖">${p.screenshot ? `<img class="shot" src="${esc(thumbUrl(p.screenshot))}" data-full="${esc(p.screenshot)}" data-zoom alt="原貼文截圖" loading="lazy">` : '—'}</td>
+    ${opt.sub !== null && opt.sub !== undefined ? `<td class="subtotal" rowspan="${opt.span}"><b>${money(opt.sub)}</b></td>` : ''}
     <td data-label="備註" class="note">${esc(p.note || '')}</td>
-    <td class="ops"><span class="ops-btns"><button class="btn small" data-act="editPurchase" data-id="${p.id}">編輯</button><button class="btn small" data-act="copyPurchase" data-id="${p.id}" title="複製這筆，改一下再存">複製</button></span></td>
+    ${opt.E ? `<td class="ops"><span class="ops-btns"><button class="btn small" data-act="editPurchase" data-id="${p.id}">編輯</button><button class="btn small" data-act="copyPurchase" data-id="${p.id}" title="複製這筆，改一下再存">複製</button></span></td>` : ''}
   </tr>`;
 }
 
@@ -481,13 +700,16 @@ function renderSearch(q) {
   const games = state.data.games.filter(g => hit(g.name));
   const acts = state.data.activities.filter(a => hit(a.name));
   const ps = state.data.purchases.filter(p => [p.item, p.agent, p.buyer, p.note, p.amount_note].some(hit));
+  const gs = state.data.guides.filter(x => [x.title, ...(x.battles || []).flatMap(b => [b.name, b.content])].some(hit));
   const actName = id => { const a = byId('activities', id), g = a && byId('games', a.game_id); return `${g?.name || ''}／${a?.name || ''}`; };
   app.innerHTML = topbar([{ text: `查詢「${q}」` }]) + `<main class="page">
-    ${!games.length && !acts.length && !ps.length ? empty(`找不到和「${esc(q)}」有關的資料`) : ''}
+    ${!games.length && !acts.length && !ps.length && !gs.length ? empty(`找不到和「${esc(q)}」有關的資料`) : ''}
     ${games.length ? `<section class="block"><div class="block-head"><h3>遊戲</h3></div>${games.map(g => `<a class="result" href="#/game/${g.id}">${esc(g.name)}</a>`).join('')}</section>` : ''}
     ${acts.length ? `<section class="block"><div class="block-head"><h3>活動</h3></div>${acts.map(a => `<a class="result" href="#/activity/${a.id}">${esc(actName(a.id))}</a>`).join('')}</section>` : ''}
     ${ps.length ? `<section class="block"><div class="block-head"><h3>購買紀錄</h3></div>${ps.map(p => `<a class="result" href="#/activity/${p.activity_id}">
       <b>${esc(p.item || '未填品項')}</b>　${esc(p.buyer || '')} ${p.agent ? '· ' + esc(p.agent) : ''} <small class="muted">${esc(actName(p.activity_id))}</small></a>`).join('')}</section>` : ''}
+    ${gs.length ? `<section class="block"><div class="block-head"><h3>遊戲攻略</h3></div>${gs.map(x => `<a class="result" href="#/game/${x.game_id}" data-act="goGuide" data-gid="${x.game_id}" data-q="${esc(q)}">
+      <b>${esc(x.title)}</b> <small class="muted">${esc(byId('games', x.game_id)?.name || '')}</small></a>`).join('')}</section>` : ''}
   </main>`;
 }
 
@@ -568,7 +790,7 @@ function openModal({ title, body, saveText = '儲存', onSave, onMount, onDelete
     <div class="modal-foot">${onDelete ? '<button type="button" class="btn danger" data-del>刪除</button>' : ''}<span class="sp"></span>
       <button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">${saveText}</button></div>
   </form></div>`;
-  state.modalOpen = true; state.modalDirty = false; state.modalPaste = null;
+  state.modalOpen = true; state.modalDirty = false; state.modalPaste = null; state.modalPasteMany = null;
   const form = root.querySelector('form');
   form.addEventListener('input', () => { state.modalDirty = true; });
   form.addEventListener('change', () => { state.modalDirty = true; });
@@ -593,7 +815,7 @@ function openModal({ title, body, saveText = '儲存', onSave, onMount, onDelete
   if (onMount) onMount(form);
   if (matchMedia('(hover:hover)').matches) setTimeout(() => form.querySelector('input:not([type=file]):not([type=checkbox]),textarea')?.focus(), 50);
 }
-function closeModalNow() { document.getElementById('modal-root').innerHTML = ''; state.modalPaste = null; state.modalOpen = false; state.modalDirty = false; modalCloser = null; }
+function closeModalNow() { document.getElementById('modal-root').innerHTML = ''; state.modalPaste = null; state.modalPasteMany = null; state.modalOpen = false; state.modalDirty = false; modalCloser = null; }
 
 function confirmBox(msg, okText = '確定', cancelText = '取消', danger = false) {
   return new Promise(res => {
@@ -903,10 +1125,10 @@ const H = {
   venueOn: () => openVenueDialog(),
   async venueOff() { await setVenue(false); },
   async importExcel() {
-    try { await loadScript('excel.js?v=3'); openImport(); } catch (e) { toast(e.message, true); }
+    try { await loadScript('excel.js?v=5'); openImport(); } catch (e) { toast(e.message, true); }
   },
   async exportExcel() {
-    try { await loadScript('excel.js?v=3'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
+    try { await loadScript('excel.js?v=5'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
   },
   async cleanImages(t) {
     t.disabled = true; t.textContent = '檢查中…';
@@ -929,6 +1151,32 @@ const H = {
     setTimeout(() => { const i = document.querySelector('.modal input[name=item]'); if (i) { i.focus(); i.select(); } }, 80);
   },
   toggleFilter() { state.showFilter = !state.showFilter; render(); },
+  toggleTableEdit() { state.tableEdit = !state.tableEdit; render(); },
+  gameTab(t) {
+    const gid = Number(parseRoute().arg), m = store.get('ctd_tab', {});
+    m[gid] = t.dataset.tab; store.set('ctd_tab', m);
+    state.editMode = false; render();
+  },
+  guideCat(t) {
+    const gid = Number(parseRoute().arg), m = store.get('ctd_gcat', {});
+    m[gid] = +t.dataset.id; store.set('ctd_gcat', m);
+    state.guideQ = ''; render();
+  },
+  toggleGuide(t) {
+    const id = +t.dataset.id;
+    state.openGuides.has(id) ? state.openGuides.delete(id) : state.openGuides.add(id);
+    render();
+  },
+  addGuide: () => guideForm(null, Number(parseRoute().arg)),
+  editGuide: t => { const x = byId('guides', +t.dataset.id); guideForm(x, x.game_id); },
+  addCat: () => catForm(null, Number(parseRoute().arg)),
+  editCat: t => catForm(byId('guide_categories', +t.dataset.id), Number(parseRoute().arg)),
+  goGuide(t) {
+    const gid = +t.dataset.gid, m = store.get('ctd_tab', {});
+    m[gid] = 'guides'; store.set('ctd_tab', m);
+    state.guideQ = t.dataset.q || ''; state.keepGuideQ = true;
+    location.hash = `#/game/${gid}`;
+  },
   clearFilter() { state.filter = { status: '', trade_type: '', buyer: '' }; render(); },
   amt(t) {
     const open = t.classList.contains('open');
@@ -948,7 +1196,7 @@ const H = {
         const gl = a.group_list || [];
         if (gl.includes(name)) { toast('已經有這個群組了', true); return false; }
         await act(`新增群組：${a.name}／${name}`, () => db.update('activities', a.id, { group_list: [...gl, name] }));
-        state.sortMode = 'group'; store.set('ctd_sort', 'group');
+        state.sortMode = 'group'; store.set('ctd_sort2', 'group');
         toast('已新增群組');
       }
     });
@@ -994,7 +1242,7 @@ const C = {
     try { await setSetting('reminder_days', n, `提醒設定：提醒列顯示${n ? ` ${n} 天內` : '全部'}`); toast('已儲存'); } catch (e) {}
     reload();
   },
-  sortMode(el) { state.sortMode = el.value; store.set('ctd_sort', el.value); render(); },
+  sortMode(el) { state.sortMode = el.value; store.set('ctd_sort2', el.value); render(); },
   filter(el) { state.filter[el.dataset.key] = el.value; render(); }
 };
 
@@ -1022,7 +1270,7 @@ async function addImageFiles(field, files) {
 
 // 展場模式中不能用的按鈕
 const VENUE_BLOCK = new Set(['addGame', 'addActivity', 'editItem', 'delItem', 'move', 'toggleEdit', 'saveAct', 'rmImg', 'addRem',
-  'addPurchase', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages']);
+  'addPurchase', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addGuide', 'editGuide', 'addCat', 'editCat', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages']);
 
 /* ---------------- 事件綁定 ---------------- */
 app.addEventListener('click', e => {
@@ -1042,6 +1290,13 @@ app.addEventListener('change', e => {
 });
 app.addEventListener('input', e => {
   const t = e.target;
+  if (t.dataset.guideSearch) {   // 攻略搜尋：只更新清單，輸入框不會失去焦點
+    state.guideQ = t.value;
+    const g = byId('games', +t.dataset.guideSearch), el = document.getElementById('guide-list');
+    if (g && el) el.innerHTML = guideListHTML(g);
+    document.querySelectorAll('.cat').forEach(c => c.classList.toggle('on', !state.guideQ && +c.dataset.id === currentCat(g.id)));
+    return;
+  }
   if (!state.draft) return;
   if (t.dataset.draft) { state.draft[t.dataset.draft] = t.value; state.pageDirty = true; }
   else if (t.dataset.pre) {
@@ -1100,7 +1355,8 @@ document.addEventListener('paste', e => {
   const files = imageFilesFrom(e.clipboardData);
   if (!files.length) return;          // 貼的是文字就照一般方式處理
   if (state.modalOpen) {
-    if (state.modalPaste) { e.preventDefault(); state.modalPaste(files[0]); toast('已貼上圖片'); }
+    if (state.modalPasteMany) { e.preventDefault(); state.modalPasteMany(files); toast(`已貼上 ${files.length} 張圖片`); }
+    else if (state.modalPaste) { e.preventDefault(); state.modalPaste(files[0]); toast('已貼上圖片'); }
     return;
   }
   if (state.editMode && state.draft) {
@@ -1153,29 +1409,72 @@ async function enableDragSort() {
   });
 }
 
-/* ---------------- 展場模式：開啟前的確認 ---------------- */
+/* ---------------- 展場模式：開啟前勾選要下載的活動 ---------------- */
 function openVenueDialog() {
+  const sel = store.get('ctd_venue_sel', { acts: [], guides: [] });
+  const games = [...state.data.games].sort(bySort);
+  const pick = games.map(g => {
+    const acts = state.data.activities.filter(a => a.game_id === g.id).sort(bySort);
+    const gUrls = guideImageUrls(g.id);
+    return `<div class="vp-game">
+      <label class="check vp-g"><input type="checkbox" data-vgame="${g.id}"> <b>${esc(g.name)}</b></label>
+      <div class="vp-items">
+        ${acts.map(a => `<label class="check"><input type="checkbox" data-vact="${a.id}" data-g="${g.id}" ${sel.acts.includes(a.id) ? 'checked' : ''}> ${esc(a.name)}
+          <small class="muted" data-vcount="a${a.id}">（${imageCount(activityImageUrls(a))} 張）</small></label>`).join('')}
+        ${gUrls.length ? `<label class="check"><input type="checkbox" data-vguide="${g.id}" data-g="${g.id}" ${sel.guides.includes(g.id) ? 'checked' : ''}> 📖 遊戲攻略
+          <small class="muted" data-vcount="g${g.id}">（${imageCount(gUrls)} 張）</small></label>` : ''}
+        ${!acts.length && !gUrls.length ? '<small class="muted">沒有圖片</small>' : ''}
+      </div></div>`;
+  }).join('');
   openModal({
     title: '開啟展場模式',
-    saveText: '開啟',
-    body: `<p>開啟後，網頁<b>不會連網路</b>，直接顯示手機裡存好的資料，畫面切換比較快。</p>
-      <ul class="small">
-        <li>只能改「狀態」和「已付款」，修改會先存在手機裡</li>
-        <li>回到網路好的地方，按上方的「手動更新」才會上傳</li>
-        <li>開著的時候看不到朋友的新修改</li>
-      </ul>
-      <label class="check"><input type="checkbox" name="preload" checked> 先下載全部圖片到手機（建議在網路好的地方做）</label>
+    saveText: '下載並開啟',
+    wide: true,
+    body: `<p>開啟後網頁<b>不會連網路</b>，直接顯示手機裡存好的資料。只能改「狀態」和「已付款」，回到網路好的地方按「手動更新」才會上傳。</p>
+      <p><b>勾選要下載圖片的活動</b>（文字資料會全部存好，不用選；已經下載過的不會重複下載）</p>
+      <div class="venue-pick">${pick || '<p class="muted">還沒有任何遊戲</p>'}</div>
       <p class="muted small" id="venue-progress"></p>`,
+    onMount: f => {
+      const syncGame = gid => {
+        const items = [...f.querySelectorAll(`[data-g="${gid}"]`)], box = f.querySelector(`[data-vgame="${gid}"]`);
+        if (!box) return;
+        const n = items.filter(x => x.checked).length;
+        box.checked = !!items.length && n === items.length; box.indeterminate = n > 0 && n < items.length;
+      };
+      f.querySelectorAll('[data-vgame]').forEach(b => { syncGame(b.dataset.vgame); b.addEventListener('change', () => {
+        f.querySelectorAll(`[data-g="${b.dataset.vgame}"]`).forEach(x => { x.checked = b.checked; });
+      }); });
+      f.querySelectorAll('[data-g]').forEach(x => x.addEventListener('change', () => syncGame(x.dataset.g)));
+      // 算一下每個活動已經下載幾張
+      (async () => {
+        for (const a of state.data.activities) {
+          const el = f.querySelector(`[data-vcount="a${a.id}"]`); if (!el) continue;
+          const urls = activityImageUrls(a), n = imageCount(urls), got = await cachedCount(urls);
+          el.textContent = n ? `（已下載 ${got}／${n} 張${got === n ? ' ✓' : ''}）` : '（沒有圖片）';
+        }
+        for (const g of state.data.games) {
+          const el = f.querySelector(`[data-vcount="g${g.id}"]`); if (!el) continue;
+          const urls = guideImageUrls(g.id), n = imageCount(urls), got = await cachedCount(urls);
+          el.textContent = `（已下載 ${got}／${n} 張${got === n ? ' ✓' : ''}）`;
+        }
+      })();
+    },
     onSave: async f => {
+      const acts = [...f.querySelectorAll('[data-vact]:checked')].map(x => +x.dataset.vact);
+      const guides = [...f.querySelectorAll('[data-vguide]:checked')].map(x => +x.dataset.vguide);
+      store.set('ctd_venue_sel', { acts, guides });
       const prog = f.querySelector('#venue-progress');
       if (!isVenue()) {
         prog.textContent = '先抓最新資料…';
         try { await fetchAll(); } catch (e) { prog.textContent = '抓不到最新資料，會使用手機裡目前的資料'; }
       }
-      if (f.elements.preload.checked) {
-        const r = await preloadImages((d, n) => { prog.textContent = `下載圖片中… ${d} / ${n}`; });
-        if (r.fail) toast(`有 ${r.fail} 張圖片下載失敗，離線時可能看不到`, true);
-      }
+      const urls = [...new Set([
+        ...state.data.activities.filter(a => acts.includes(a.id)).flatMap(activityImageUrls),
+        ...guides.flatMap(guideImageUrls),
+        ...state.data.games.map(g => thumbUrl(g.cover)).filter(u => /^https?:/.test(u || ''))   // 遊戲封面（小圖）一律下載
+      ])];
+      const r = await preloadImages(urls, (d, n) => { prog.textContent = `下載圖片中… ${d} / ${n}`; });
+      if (r.fail) toast(`有 ${r.fail} 張圖片下載失敗，離線時可能看不到`, true);
       await setVenue(true);
     }
   });

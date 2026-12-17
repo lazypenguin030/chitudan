@@ -370,6 +370,10 @@ async function exportAll() {
   XLSX.utils.book_append_sheet(wb, sheet([...D.games].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)).map(g => ({ '遊戲': g.name, '封面網址': g.cover })), [20, 40]), '遊戲');
   XLSX.utils.book_append_sheet(wb, sheet(D.reminders.map(r => { const a = actOf(r.activity_id); return { '日期': r.remind_date, '提醒內容': r.title, '遊戲': gName(a?.game_id), '活動': a?.name || '' }; }), [12, 24, 14, 22]), '提醒');
   XLSX.utils.book_append_sheet(wb, sheet(D.members.map(m => ({ '編號': m.code, '名字': m.name })), [8, 12]), '成員');
+  const catName = id => (D.guide_categories || []).find(c => c.id === id)?.name || '';
+  XLSX.utils.book_append_sheet(wb, sheet((D.guides || []).flatMap(x => (x.battles || []).map((b, i) => ({ '遊戲': gName(x.game_id), '分類': catName(x.category_id),
+    '關卡': x.title, '推薦戰力': x.power, '限制等級': x.level, '戰鬥': b.name || (x.battles.length > 1 ? `Battle ${i + 1}` : ''),
+    '內容': b.content, '截圖網址': (b.images || []).join('\n') }))), [12, 12, 26, 10, 8, 18, 50, 40]), '遊戲攻略');
   XLSX.writeFile(wb, `吃土單備份_${todayStr().replace(/-/g, '')}.xlsx`);
   toast('已下載備份檔');
 }
