@@ -157,8 +157,8 @@ async function makeCloudDB() {
 function seedDemo() {
   const dd = n => { const x = new Date(); x.setDate(x.getDate() + n); return ymd(x); };
   const P = (o) => ({ status: '未喊單', trade_type: '收', buyer: '', agent: '', agent_url: '', item: '', amount: null, amount_note: '',
-    pay_date: null, paid: false, delivery_date: null, delivery_month: '', screenshot: '', group_name: '', note: '', import_key: '', ...o });
-  const A = (o) => ({ cover: '', cover_pos: '', seller_type: '', version: '', preorder: '', product_url: '', product_images: [], wanted_images: [], group_list: [], ...o });
+    pay_date: null, paid: false, delivery_date: null, delivery_month: '', screenshot: '', group_name: '', note: '', import_key: '', sort: 0, item_images: [], shot_images: [], ...o });
+  const A = (o) => ({ cover: '', cover_pos: '', seller_type: '', version: '', preorder: '', product_url: '', product_images: [], wanted_images: [], group_list: [], done_mode: 'auto', ...o });
   return {
     seq: 50,
     members: [{ id: 1, code: '001', name: '我' }, { id: 2, code: '002', name: '朋友A' }, { id: 3, code: '003', name: '朋友B' }],
@@ -304,7 +304,7 @@ async function setVenue(on) {
 const withThumb = u => u ? [u, thumbUrl(u)] : [];
 function activityImageUrls(a) {
   const out = [...withThumb(a.cover), ...(a.product_images || []).flatMap(withThumb), ...(a.wanted_images || []).flatMap(withThumb)];
-  state.data.purchases.filter(p => p.activity_id === a.id).forEach(p => out.push(...withThumb(p.screenshot)));
+  state.data.purchases.filter(p => p.activity_id === a.id).forEach(p => imagesOfPurchase(p).forEach(u => out.push(...withThumb(u))));
   return [...new Set(out)].filter(u => /^https?:/.test(u));
 }
 function guideImageUrls(gameId) {
@@ -381,7 +381,10 @@ async function deleteImages(urls) {
   try { await db.removeFiles([...new Set(paths)]); } catch (e) { /* 刪除失敗只會多占空間，不影響使用 */ }
 }
 // 某個遊戲／活動／紀錄用到的所有圖片
-function imagesOfPurchase(p) { return p && p.screenshot ? [p.screenshot] : []; }
+// 購買紀錄的圖片：原貼文截圖（可多張，舊資料只有一張）、商品圖片
+const purchaseShots = p => p ? ((p.shot_images || []).length ? p.shot_images : (p.screenshot ? [p.screenshot] : [])) : [];
+const purchaseItems = p => (p && p.item_images) || [];
+function imagesOfPurchase(p) { return [...purchaseShots(p), ...purchaseItems(p)]; }
 function imagesOfActivity(a) {
   if (!a) return [];
   const out = [a.cover, ...(a.product_images || []), ...(a.wanted_images || [])];
@@ -403,7 +406,7 @@ async function findUnusedImages() {
   const mark = u => { const p = storagePath(u); if (p) { used.add(p); if (isV2(u)) used.add(p.replace(/\.jpg$/, '_t.jpg')); } };
   state.data.games.forEach(g => mark(g.cover));
   state.data.activities.forEach(a => { mark(a.cover); (a.product_images || []).forEach(mark); (a.wanted_images || []).forEach(mark); });
-  state.data.purchases.forEach(p => mark(p.screenshot));
+  state.data.purchases.forEach(p => imagesOfPurchase(p).forEach(mark));
   state.data.guides.forEach(g => imagesOfGuide(g).forEach(mark));
   const files = await db.listFiles();
   const recent = Date.now() - 10 * 60 * 1000;   // 10 分鐘內上傳的先不刪（可能有人正在編輯還沒儲存）

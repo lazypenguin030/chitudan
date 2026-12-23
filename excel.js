@@ -362,8 +362,8 @@ async function exportAll() {
     return { '遊戲': gName(a?.game_id), '活動': a?.name || '', '狀態': p.status, '類型': p.trade_type, '購買者': p.buyer, '代購商': p.agent,
       '代購商連結': p.agent_url, '品項': p.item, '總金額': p.amount ?? '', '金額備註': p.amount_note, '付款時間': p.pay_date || '',
       '已付款': p.paid ? '是' : '否', '預計交貨': p.delivery_date || (p.delivery_month ? monthText(p.delivery_month) : ''), '群組': p.group_name,
-      '原貼文截圖網址': p.screenshot, '備註': p.note };
-  }), [14, 22, 8, 6, 8, 12, 30, 28, 8, 18, 12, 6, 14, 10, 30, 30]), '購買紀錄');
+      '商品圖片網址': purchaseItems(p).join('\n'), '原貼文截圖網址': purchaseShots(p).join('\n'), '備註': p.note };
+  }), [14, 22, 8, 6, 8, 12, 30, 28, 8, 18, 12, 6, 14, 10, 40, 40, 30]), '購買紀錄');
   XLSX.utils.book_append_sheet(wb, sheet(acts.map(a => ({ '遊戲': gName(a.game_id), '活動': a.name, '類型': a.seller_type, '版本': a.version,
     '預購時間': a.preorder, '商品連結': a.product_url, '封面網址': a.cover, '活動商品圖片': (a.product_images || []).join('\n'),
     '自己要的商品圖片': (a.wanted_images || []).join('\n'), '群組': (a.group_list || []).join('、') })), [14, 22, 6, 6, 10, 30, 30, 40, 40, 16]), '活動');

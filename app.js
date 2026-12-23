@@ -33,6 +33,19 @@ const whenText = d => d === 0 ? '今天' : d < 0 ? `已過 ${-d} 天` : `${d} �
 const safeUrl = u => { u = String(u || '').trim(); if (!u) return ''; return /^https?:\/\//i.test(u) ? u : 'https://' + u; };
 const bySort = (a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id;
 const byId = (table, id) => state.data[table].find(r => r.id === id);
+// 活動是否已完成：手動標記優先；自動＝沒有「成功（還沒交貨）」的紀錄，而且至少有一筆已交貨或失敗
+function isActDone(a) {
+  if (!a) return false;
+  if (a.done_mode === 'done') return true;
+  if (a.done_mode === 'open') return false;
+  const ps = state.data.purchases.filter(p => p.activity_id === a.id);
+  return !ps.some(p => p.status === '成功') && ps.some(p => p.status === '已交貨' || p.status === '失敗');
+}
+// 遊戲裡的活動：進行中的在前面，已完成的排到最後（各自照拖曳排好的順序）
+function gameActs(gid) {
+  const all = state.data.activities.filter(a => a.game_id === gid).sort(bySort);
+  return [...all.filter(a => !isActDone(a)), ...all.filter(isActDone)];
+}
 const monthText = m => { if (!m) return ''; const [y, mm] = m.split('-'); return `${y} 年 ${+mm} 月`; };
 const monthLastDay = m => { const [y, mm] = m.split('-').map(Number); return ymd(new Date(y, mm, 0)); };
 const preorderText = p => { if (!p) return '—'; const [y, m] = p.split('-'); return m ? `${y} 年 ${+m} 月` : `${y} 年`; };
@@ -119,7 +132,7 @@ async function processImageDeletes() {
   const used = new Set();
   state.data.games.forEach(g => used.add(g.cover));
   state.data.activities.forEach(a => { used.add(a.cover); (a.product_images || []).forEach(u => used.add(u)); (a.wanted_images || []).forEach(u => used.add(u)); });
-  state.data.purchases.forEach(p => used.add(p.screenshot));
+  state.data.purchases.forEach(p => imagesOfPurchase(p).forEach(u => used.add(u)));
   state.data.guides.forEach(g => imagesOfGuide(g).forEach(u => used.add(u)));
   const del = [...new Set(pendingImageDeletes)].filter(u => !used.has(u));
   pendingImageDeletes = [];
@@ -131,7 +144,7 @@ function render() {
   const y = window.scrollY, xs = {};
   document.querySelectorAll('[data-sk]').forEach(el => { xs[el.dataset.sk] = el.scrollLeft; });
   const r = renderPage();
-  if (state.editMode) enableDragSort();
+  enableSortables();
   window.scrollTo(0, y);
   document.querySelectorAll('[data-sk]').forEach(el => { if (xs[el.dataset.sk]) el.scrollLeft = xs[el.dataset.sk]; });
   // 剛儲存的那筆購買紀錄：閃一下提示，並確保看得到
@@ -225,9 +238,9 @@ function cover(it) {
 
 function grid(items, kind) {
   return `<div class="grid" ${state.editMode ? `data-sortkind="${kind}"` : ''}>${items.map((it, i) => `
-    <div class="card" data-sortid="${it.id}" ${state.editMode ? '' : `data-act="open" data-kind="${kind}" data-id="${it.id}"`}>
+    <div class="card ${kind === 'activity' && isActDone(it) ? 'done' : ''}" data-sortid="${it.id}" ${state.editMode ? '' : `data-act="open" data-kind="${kind}" data-id="${it.id}"`}>
       <div class="card-title">${esc(it.name)}</div>
-      ${cover(it)}
+      ${cover(it)}${kind === 'activity' && isActDone(it) ? '<span class="done-tag">✓ 已完成</span>' : ''}
       ${state.editMode ? `<div class="card-ctrl">
         <button class="btn small" data-act="move" data-kind="${kind}" data-id="${it.id}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="往前">◀</button>
         <button class="btn small" data-act="move" data-kind="${kind}" data-id="${it.id}" data-dir="1" ${i === items.length - 1 ? 'disabled' : ''} aria-label="往後">▶</button>
@@ -304,7 +317,9 @@ function renderHome() {
 const gameTab = id => (store.get('ctd_tab', {})[id]) || 'acts';
 function renderGame(id) {
   const g = byId('games', id); if (!g) return notFound();
-  const acts = state.data.activities.filter(a => a.game_id === id).sort(bySort);
+  const acts = gameActs(id);
+  const nDone = acts.filter(isActDone).length, hideDone = store.get('ctd_hidedone', false) && !state.editMode;
+  const shown = hideDone ? acts.filter(a => !isActDone(a)) : acts;
   const tab = gameTab(id);
   const nGuides = state.data.guides.filter(x => x.game_id === id).length;
   const buttons = tab === 'guides' ? addBtn('新增攻略', 'addGuide') + editBtn() : addBtn('新增活動', 'addActivity') + editBtn();
@@ -315,7 +330,9 @@ function renderGame(id) {
         <button class="tab ${tab === 'acts' ? 'on' : ''}" data-act="gameTab" data-tab="acts">周邊活動 <small>${acts.length}</small></button>
         <button class="tab ${tab === 'guides' ? 'on' : ''}" data-act="gameTab" data-tab="guides">遊戲攻略 <small>${nGuides}</small></button>
       </div>
-      ${tab === 'guides' ? guidesHTML(g) : `${editHint()}${acts.length ? grid(acts, 'activity') : empty('還沒有活動，按右上角「新增活動」開始吧！')}`}
+      ${tab === 'guides' ? guidesHTML(g) : `${editHint()}
+        ${nDone && !state.editMode ? `<div class="acts-bar"><button class="btn small ${hideDone ? 'on' : ''}" data-act="toggleHideDone">${hideDone ? `顯示已完成（${nDone}）` : `隱藏已完成（${nDone}）`}</button></div>` : ''}
+        ${!acts.length ? empty('還沒有活動，按右上角「新增活動」開始吧！') : shown.length ? grid(shown, 'activity') : empty(`${nDone} 個活動都已完成，按「顯示已完成」查看`)}`}
     </main>`;
 }
 
@@ -442,14 +459,17 @@ function guideForm(guide, gid) {
           <textarea data-bcontent="${i}" rows="7" placeholder="把筆記貼進來，例如：&#10;• 建議兩補（一奶、一星布）&#10;T02、12……3防禦">${esc(b.content)}</textarea>
         </div>`).join('');
       };
-      const addFiles = (i, files) => { files.forEach(file => battles[i].images.push({ file, preview: URL.createObjectURL(file) })); state.modalDirty = true; draw(); };
+      const addFiles = async (i, files) => {
+        files = await cropImages(files); if (!files.length) return;
+        files.forEach(file => battles[i].images.push({ file, preview: URL.createObjectURL(file) })); state.modalDirty = true; draw();
+      };
       draw();
       box.addEventListener('input', e => {
         const t = e.target;
         if (t.dataset.bname !== undefined) battles[+t.dataset.bname].name = t.value;
         if (t.dataset.bcontent !== undefined) battles[+t.dataset.bcontent].content = t.value;
       });
-      box.addEventListener('change', e => { const t = e.target; if (t.dataset.addimgB !== undefined && t.files.length) addFiles(+t.dataset.addimgB, [...t.files]); });
+      box.addEventListener('change', e => { const t = e.target; if (t.dataset.addimgB !== undefined && t.files.length) { const fs = [...t.files]; t.value = ''; addFiles(+t.dataset.addimgB, fs); } });
       box.addEventListener('click', e => {
         const t = e.target;
         if (t.dataset.delimg) { const [i, k] = t.dataset.delimg.split(':').map(Number); battles[i].images.splice(k, 1); state.modalDirty = true; draw(); }
@@ -529,6 +549,10 @@ function renderActivity(id) {
           <select data-pre="y"><option value="">年份</option>${years.map(y => `<option ${y === py ? 'selected' : ''}>${y}</option>`).join('')}</select>
           <select data-pre="m"><option value="">月份</option>${Array.from({ length: 12 }, (_, i) => String(i + 1)).map(m => `<option value="${m}" ${pm && +pm === +m ? 'selected' : ''}>${m} 月</option>`).join('')}</select>`
           : preorderText(d.preorder)}</div>
+        ${E ? '' : `<div class="f done-f"><b>狀態：</b>${isActDone(a) ? '<span class="done-txt">✓ 已完成</span>' : '進行中'}
+          <small class="muted">${a.done_mode === 'done' || a.done_mode === 'open' ? '（手動）' : '（自動判斷）'}</small>
+          <button class="btn small" data-act="setDone" data-v="${isActDone(a) ? 'open' : 'done'}">${isActDone(a) ? '改回進行中' : '標記為已完成'}</button>
+          ${a.done_mode === 'done' || a.done_mode === 'open' ? '<button class="linkbtn" data-act="setDone" data-v="auto">改回自動判斷</button>' : ''}</div>`}
       </div>
     </section>
 
@@ -542,8 +566,10 @@ function renderActivity(id) {
     </section>
 
     <section class="block">
-      <div class="block-head"><h3>自己要的商品圖片</h3></div>
-      ${gallery('wanted_images', d.wanted_images || [], E)}
+      ${E ? `<div class="block-head"><h3>自己要的商品圖片</h3></div>${gallery('wanted_images', d.wanted_images || [], E)}`
+          : store.get('ctd_fold_wanted', false)
+            ? `<div class="block-head"><h3 class="fold" data-act="foldWanted">▶ 自己要的商品圖片 <small class="muted">${(d.wanted_images || []).length} 張・點一下展開</small></h3></div>`
+            : `<div class="block-head"><h3 class="fold" data-act="foldWanted">▼ 自己要的商品圖片 <small class="muted">點一下收起來</small></h3></div>${gallery('wanted_images', d.wanted_images || [], E)}`}
     </section>
 
     ${purchaseSection(a)}
@@ -553,11 +579,11 @@ function renderActivity(id) {
 
 function gallery(field, urls, E) {
   return `<div class="hscroll ${E ? 'dropzone' : ''}" data-sk="${field}" ${E ? `data-gallery="${field}"` : ''}>
-    ${urls.map((u, i) => `<div class="thumb"><img src="${esc(thumbUrl(u))}" data-full="${esc(u)}" data-zoom alt="商品圖片" loading="lazy">
+    ${urls.map((u, i) => `<div class="thumb" data-u="${esc(u)}"><img src="${esc(thumbUrl(u))}" data-full="${esc(u)}" data-zoom alt="商品圖片" loading="lazy">
       ${E ? `<button class="rm" data-act="rmImg" data-field="${field}" data-i="${i}" aria-label="移除">×</button>` : ''}</div>`).join('')}
     ${E ? `<label class="thumb add">＋ 新增圖片<small>可拖曳圖片進來<br>或點一下這區後按 Ctrl+V 貼上</small><input type="file" accept="image/*" multiple hidden data-addimg="${field}"></label>` : ''}
     ${!urls.length && !E ? '<p class="muted">還沒有圖片，按「編輯頁面」新增</p>' : ''}
-  </div>`;
+  </div>${E && urls.length > 1 ? '<p class="muted small sort-hint">按住圖片拖曳可以調整順序（手機要長按）</p>' : ''}`;
 }
 
 // 只算「成功」「已交貨」的金額
@@ -569,7 +595,9 @@ function purchaseSection(a) {
   const hasFilter = f.status || f.trade_type || f.buyer;
   const list = all.filter(p => (!f.status || p.status === f.status) && (!f.trade_type || p.trade_type === f.trade_type) && (!f.buyer || p.buyer === f.buyer));
   const sections = buildSections(list, state.sortMode, a);
-  const E = state.tableEdit, cols = E ? 12 : 11;
+  const E = state.tableEdit, cols = E ? 13 : 12;
+  const canDrag = E && !hasFilter;
+  state.pSections = sections;   // 拖曳排序時用
   const opt = (arr, val, first) => `<option value="">${first}</option>` + arr.map(o => `<option ${o === val ? 'selected' : ''}>${esc(o)}</option>`).join('');
   const buyers = [...new Set([...state.data.members.map(m => m.name), ...all.map(p => p.buyer).filter(Boolean)])];
   const counted = list.filter(p => COUNTED.includes(p.status)).length;
@@ -586,7 +614,7 @@ function purchaseSection(a) {
     ${E ? `<div class="edit-panel">
       <label>排列／加總方式 <select data-change="sortMode">${Object.entries(SUM_MODES).map(([k, v]) => `<option value="${k}" ${k === state.sortMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <button class="btn small" data-act="addGroup">新增群組 ＋</button>
-      <span class="muted small">每一列後面可以「編輯」「複製」；要把紀錄放進群組，按「編輯」選群組。</span>
+      <span class="muted small">${hasFilter ? '有篩選時不能拖曳排序，請先清除篩選。' : `按住每列後面的 ⠿ 拖曳可以調整順序${state.sortMode === 'group' ? '，拖到別的群組就會換群組' : '（只能在同一組裡移動）'}。`}也可以「編輯」「複製」。</span>
     </div>` : ''}
     ${state.showFilter ? `<div class="filter-panel">
       <label>狀態 <select data-change="filter" data-key="status">${opt(STATUSES, f.status, '全部')}</select></label>
@@ -596,15 +624,15 @@ function purchaseSection(a) {
     </div>` : ''}
     ${!all.length ? empty('還沒有購買紀錄，按「新增紀錄」開始吧！') : !list.length ? empty('沒有符合篩選條件的紀錄') : `
     <div class="table-wrap" data-sk="ptable"><table class="ptable ${E ? 'editing' : ''}">
-      <thead><tr><th>狀態</th><th>類型</th><th>購買者</th><th>代購商</th><th>品項</th><th>金額</th><th>付款時間</th><th>預計交貨</th><th>原貼文截圖</th><th>總金額</th><th>備註</th>${E ? '<th></th>' : ''}</tr></thead>
-      <tbody>${sections.map(s => {
+      <thead><tr><th>狀態</th><th>類型</th><th>購買者</th><th>代購商</th><th>品項</th><th>金額</th><th>付款時間</th><th>預計交貨</th><th>商品圖片</th><th>原貼文截圖</th><th>總金額</th><th>備註</th>${E ? '<th></th>' : ''}</tr></thead>
+      ${sections.map((s, si) => {
         const sub = sumOf(s.rows);
-        const head = s.title ? `<tr class="group-row ${s.pinned ? 'pinned' : ''}"><td colspan="${cols}">${s.pinned ? '📌 ' : ''}${esc(s.title)} <small>${s.rows.length} 筆</small>
+        const head = s.title ? `<tbody class="ghead"><tr class="group-row ${s.pinned ? 'pinned' : ''}"><td colspan="${cols}">${s.pinned ? '📌 ' : ''}${esc(s.title)} <small>${s.rows.length} 筆</small>
           <span class="sub-m">小計 ${money(sub)}</span>
-          ${s.deletable && E ? `<button class="linkbtn" data-act="delGroup" data-name="${esc(s.title)}">刪除群組</button>` : ''}</td></tr>` : '';
-        return head + s.rows.map((p, i) => rowHTML(p, { E, sub: i === 0 ? sub : null, span: s.rows.length })).join('');
+          ${s.deletable && E ? `<button class="linkbtn" data-act="delGroup" data-name="${esc(s.title)}">刪除群組</button>` : ''}</td></tr></tbody>` : '';
+        return head + `<tbody class="psec" data-sec="${si}">` + s.rows.map((p, i) => rowHTML(p, { E, drag: canDrag, sub: i === 0 ? sub : null, span: s.rows.length })).join('')
+          + (!s.rows.length ? `<tr class="empty-row"><td colspan="${cols}">${canDrag ? '把紀錄拖到這裡，就會放進這個群組' : '這個群組還沒有紀錄'}</td></tr>` : '') + '</tbody>';
       }).join('')}
-      </tbody>
       <tfoot><tr class="total-row"><td colspan="${cols}">全部合計 <b>${money(sumOf(list))}</b>
         <small class="muted">（成功＋已交貨共 ${counted} 筆；失敗、未喊單不算）</small></td></tr></tfoot>
     </table></div>`}
@@ -615,9 +643,11 @@ function purchaseSection(a) {
 function buildSections(list, mode, a) {
   const dkey = p => p.delivery_date || (p.delivery_month ? p.delivery_month + '-99' : '9999');
   const byDate = (x, y) => dkey(x).localeCompare(dkey(y)) || x.id - y.id;
-  const noAgent = list.filter(p => !(p.agent || '').trim()).sort(byDate);
+  const sk = p => p.sort > 0 ? p.sort : 1e9;   // 拖曳排過的照順序，沒排過的（新加的）放在後面、照交貨時間
+  const byOrder = (x, y) => sk(x) - sk(y) || byDate(x, y);
+  const noAgent = list.filter(p => !(p.agent || '').trim()).sort(byOrder);
   const rest = list.filter(p => (p.agent || '').trim());
-  if (mode === 'all') return list.length ? [{ title: null, rows: [...noAgent, ...rest.sort(byDate)] }] : [];
+  if (mode === 'all') return list.length ? [{ title: null, rows: [...noAgent, ...rest.sort(byOrder)] }] : [];
   const out = [];
   if (noAgent.length) out.push({ title: '未填代購商', rows: noAgent, pinned: true });
   const groups = new Map();
@@ -631,7 +661,8 @@ function buildSections(list, mode, a) {
     fallback = '未分組';
     const gs = a.group_list || [];
     rest.forEach(p => add(gs.includes(p.group_name) ? p.group_name : fallback, p));
-    order = gs.filter(k => groups.has(k));
+    order = state.tableEdit ? [...gs] : gs.filter(k => groups.has(k));   // 編輯中也顯示空的群組，才能把紀錄拖進去
+    order.forEach(k => { if (!groups.has(k)) groups.set(k, []); });
   } else {   // 按代購商
     rest.forEach(p => add(p.agent.trim(), p));
     order = [...groups.keys()].sort((x, y) => x.localeCompare(y, 'zh-Hant'));
@@ -640,11 +671,16 @@ function buildSections(list, mode, a) {
   order.forEach(k => {
     let title = k;
     if (mode === 'date' && k !== fallback) { const [y, m] = k.split('-'); title = `${y} 年 ${+m} 月交貨`; }
-    out.push({ title, rows: groups.get(k).sort(byDate), deletable: mode === 'group' && k !== fallback });
+    out.push({ title, key: k, fallback: k === fallback, rows: groups.get(k).sort(byOrder), deletable: mode === 'group' && k !== fallback });
   });
   return out;
 }
 
+// 表格裡的圖片：只顯示第 1 張，右下角標還有幾張；點開可以左右切換看全部
+function imgCell(urls, label) {
+  if (!urls.length) return '<span class="muted">—</span>';
+  return `<span class="imgstack"><img class="shot" src="${esc(thumbUrl(urls[0]))}" data-full="${esc(urls[0])}" data-zoom data-gal="${esc(urls.join('|'))}" alt="${label}" loading="lazy">${urls.length > 1 ? `<b class="more">+${urls.length - 1}</b>` : ''}</span>`;
+}
 // opt.sub：這一組的小計（只有每組第一列有，會往下合併成一格）
 function rowHTML(p, opt = {}) {
   const c = STATUS_COLORS[p.status] || 'yellow';
@@ -661,10 +697,12 @@ function rowHTML(p, opt = {}) {
     <td data-label="金額">${amt}</td>
     <td data-label="付款時間"><span class="pay-cell">${p.pay_date ? fmtDateY(p.pay_date) : ''}<button class="paidbtn ${p.paid ? 'on' : ''}" data-act="togglePaid" data-id="${p.id}" title="點一下切換">${p.paid ? '已付' : '未付'}</button></span></td>
     <td data-label="預計交貨">${p.delivery_date ? fmtDateY(p.delivery_date) : p.delivery_month ? monthText(p.delivery_month) : '—'}</td>
-    <td data-label="原貼文截圖">${p.screenshot ? `<img class="shot" src="${esc(thumbUrl(p.screenshot))}" data-full="${esc(p.screenshot)}" data-zoom alt="原貼文截圖" loading="lazy">` : '—'}</td>
-    ${opt.sub !== null && opt.sub !== undefined ? `<td class="subtotal" rowspan="${opt.span}"><b>${money(opt.sub)}</b></td>` : ''}
+    <td data-label="商品圖片">${imgCell(purchaseItems(p), '商品圖片')}</td>
+    <td data-label="原貼文截圖">${imgCell(purchaseShots(p), '原貼文截圖')}</td>
+    ${opt.E ? `<td class="subtotal">${opt.sub !== null && opt.sub !== undefined ? `<b>${money(opt.sub)}</b>` : ''}</td>`   /* 編輯中不合併，才能拖曳 */
+      : opt.sub !== null && opt.sub !== undefined ? `<td class="subtotal" rowspan="${opt.span}"><b>${money(opt.sub)}</b></td>` : ''}
     <td data-label="備註" class="note">${esc(p.note || '')}</td>
-    ${opt.E ? `<td class="ops"><span class="ops-btns"><button class="btn small" data-act="editPurchase" data-id="${p.id}">編輯</button><button class="btn small" data-act="copyPurchase" data-id="${p.id}" title="複製這筆，改一下再存">複製</button></span></td>` : ''}
+    ${opt.E ? `<td class="ops"><span class="ops-btns">${opt.drag ? '<span class="drag-h" title="按住拖曳調整順序">⠿</span>' : ''}<button class="btn small" data-act="editPurchase" data-id="${p.id}">編輯</button><button class="btn small" data-act="copyPurchase" data-id="${p.id}" title="複製這筆，改一下再存">複製</button></span></td>` : ''}
   </tr>`;
 }
 
@@ -833,11 +871,97 @@ function toast(msg, err) {
   document.body.appendChild(t); setTimeout(() => t.remove(), err ? 5000 : 2200);
 }
 
-function showLightbox(src) {
+// list：同一格裡的多張圖（可以左右切換、手機左右滑）
+function showLightbox(src, list) {
+  list = list && list.length > 1 ? list : null;
+  let i = list ? Math.max(0, list.indexOf(src)) : 0;
   const el = document.createElement('div'); el.className = 'lightbox';
-  el.innerHTML = `<img src="${esc(src)}" alt="大圖">`;
-  el.onclick = () => el.remove();
+  el.innerHTML = `<img alt="大圖">${list ? '<button class="lb-nav lb-prev" aria-label="上一張">‹</button><button class="lb-nav lb-next" aria-label="下一張">›</button><span class="lb-count"></span>' : ''}`;
+  const img = el.querySelector('img');
+  const show = () => { img.src = list ? list[i] : src; if (list) el.querySelector('.lb-count').textContent = `${i + 1} / ${list.length}`; el.scrollTop = 0; };
+  const go = d => { if (!list) return; i = (i + d + list.length) % list.length; show(); };
+  el._go = go;
+  let sx = null, swiped = false;
+  el.addEventListener('touchstart', e => { sx = e.touches[0].clientX; swiped = false; }, { passive: true });
+  el.addEventListener('touchend', e => { if (sx === null) return; const dx = e.changedTouches[0].clientX - sx; if (list && Math.abs(dx) > 50) { swiped = true; go(dx < 0 ? 1 : -1); } sx = null; });
+  el.onclick = e => {
+    if (swiped) { swiped = false; return; }
+    if (e.target.closest('.lb-prev')) return go(-1);
+    if (e.target.closest('.lb-next')) return go(1);
+    el.remove();
+  };
+  show();
   document.body.appendChild(el);
+}
+
+/* ---------------- 裁切圖片（新增圖片時） ---------------- */
+// 一張一張問：拉框裁切、用原圖、或不要這張；多張時可以「剩下的都用原圖」
+async function cropImages(files) {
+  const out = [];
+  for (let i = 0; i < files.length; i++) {
+    const r = await cropOne(files[i], i, files.length);
+    if (r === 'all') { out.push(...files.slice(i)); break; }
+    if (r) out.push(r);
+  }
+  return out;
+}
+function cropOne(file, i, n) {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const el = document.createElement('div'); el.className = 'overlay top crop-ov';
+    el.innerHTML = `<div class="modal crop-modal" role="dialog">
+      <div class="modal-head"><h2>裁切圖片${n > 1 ? `（第 ${i + 1}／${n} 張）` : ''}</h2></div>
+      <p class="muted small">在圖片上拖曳，框出要留下的範圍；框框可以移動，拉四個角可以調整大小。不用裁切就按「用原圖」。</p>
+      <div class="crop-wrap"><div class="crop-stage"><img src="${url}" draggable="false" alt=""><div class="crop-rect hide"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div></div></div>
+      <div class="modal-foot"><button type="button" class="btn" data-skip>不要這張</button><span class="sp"></span>
+        ${n - i > 1 ? '<button type="button" class="btn" data-all>剩下的都用原圖</button>' : ''}
+        <button type="button" class="btn" data-orig>用原圖</button><button type="button" class="btn primary" data-ok disabled>裁切</button></div></div>`;
+    document.body.appendChild(el);
+    const stage = el.querySelector('.crop-stage'), img = stage.querySelector('img'), box = stage.querySelector('.crop-rect'), ok = el.querySelector('[data-ok]');
+    let r = null, drag = null;
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const draw = () => {
+      const has = r && r.w >= 8 && r.h >= 8;
+      box.classList.toggle('hide', !r); ok.disabled = !has;
+      if (r) Object.assign(box.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+    };
+    const pt = e => { const b = img.getBoundingClientRect(); return { x: clamp(e.clientX - b.left, 0, b.width), y: clamp(e.clientY - b.top, 0, b.height), W: b.width, H: b.height }; };
+    stage.addEventListener('pointerdown', e => {
+      e.preventDefault(); stage.setPointerCapture(e.pointerId);
+      const q = pt(e), h = e.target.dataset?.h;
+      if (h && r) drag = { mode: 'resize', h, r0: { ...r } };
+      else if (r && e.target === box) drag = { mode: 'move', q0: q, r0: { ...r } };
+      else { drag = { mode: 'new', q0: q }; r = { x: q.x, y: q.y, w: 0, h: 0 }; }
+      draw();
+    });
+    stage.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const q = pt(e);
+      if (drag.mode === 'new') r = { x: Math.min(q.x, drag.q0.x), y: Math.min(q.y, drag.q0.y), w: Math.abs(q.x - drag.q0.x), h: Math.abs(q.y - drag.q0.y) };
+      else if (drag.mode === 'move') {
+        const o = drag.r0;
+        r = { ...o, x: clamp(o.x + q.x - drag.q0.x, 0, q.W - o.w), y: clamp(o.y + q.y - drag.q0.y, 0, q.H - o.h) };
+      } else {   // 拉角落：對角固定
+        const o = drag.r0, fx = drag.h.includes('w') ? o.x + o.w : o.x, fy = drag.h.includes('n') ? o.y + o.h : o.y;
+        r = { x: Math.min(q.x, fx), y: Math.min(q.y, fy), w: Math.abs(q.x - fx), h: Math.abs(q.y - fy) };
+      }
+      draw();
+    });
+    const end = () => { drag = null; if (r && (r.w < 8 || r.h < 8)) r = null; draw(); };
+    stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end);
+    const done = v => { el.remove(); URL.revokeObjectURL(url); resolve(v); };
+    el.querySelector('[data-skip]').onclick = () => done(null);
+    el.querySelector('[data-orig]').onclick = () => done(file);
+    el.querySelector('[data-all]')?.addEventListener('click', () => done('all'));
+    ok.onclick = () => {
+      const sc = img.naturalWidth / img.getBoundingClientRect().width;
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(r.w * sc)); c.height = Math.max(1, Math.round(r.h * sc));
+      c.getContext('2d').drawImage(img, r.x * sc, r.y * sc, r.w * sc, r.h * sc, 0, 0, c.width, c.height);
+      const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+      c.toBlob(b => done(b ? new File([b], (file.name || 'image').replace(/\.\w+$/, '') + (type === 'image/png' ? '.png' : '.jpg'), { type }) : file), type, 0.92);
+    };
+  });
 }
 
 // 圖片欄位（彈出視窗用）：選圖時先預覽，按「儲存」才上傳
@@ -850,14 +974,51 @@ function imageFieldHTML(label, url) {
 function bindImageField(fieldEl, url) {
   let file = null, current = url || '';
   const box = fieldEl.querySelector('.img-box'), input = fieldEl.querySelector('input[type=file]');
-  const setFile = f => { file = f; box.innerHTML = `<img src="${URL.createObjectURL(f)}" alt="">`; state.modalDirty = true; };
-  input.addEventListener('change', () => { if (input.files[0]) setFile(input.files[0]); });
+  const setFile = async f => { [f] = await cropImages([f]); if (!f) return; file = f; box.innerHTML = `<img src="${URL.createObjectURL(f)}" alt="">`; state.modalDirty = true; };
+  input.addEventListener('change', () => { if (input.files[0]) setFile(input.files[0]); input.value = ''; });
   // 拖曳圖片到框框裡
   box.addEventListener('drop', e => { const f = imageFilesFrom(e.dataTransfer)[0]; if (f) { e.preventDefault(); setFile(f); } });
   // Ctrl+V 貼上：整個彈出視窗都可以貼
   state.modalPaste = setFile;
   fieldEl.querySelector('[data-rm]').addEventListener('click', () => { file = null; current = ''; input.value = ''; box.innerHTML = '<em>尚未選擇圖片</em>'; state.modalDirty = true; });
   return async () => file ? await db.upload(file) : current;
+}
+
+// 多張圖片欄位：可以上傳、拖曳、貼上，也可以從「活動商品」圖片裡點選；按「儲存」才上傳
+function multiImgHTML(key, label, pick) {
+  return `<div class="field mimg" data-mimg="${key}"><span>${label}</span>
+    <div class="mimg-box dropzone"></div>
+    <div class="row"><label class="btn small file-btn">上傳圖片<input type="file" accept="image/*" multiple hidden></label>
+      ${pick ? '<button type="button" class="btn small" data-pick>從活動商品圖選擇 ▾</button>' : ''}</div>
+    ${pick ? '<div class="pick-panel hide"></div>' : ''}</div>`;
+}
+function bindMultiImg(fieldEl, urls, pickFrom, onActive) {
+  const items = (urls || []).map(url => ({ url }));
+  const box = fieldEl.querySelector('.mimg-box'), input = fieldEl.querySelector('input[type=file]'), panel = fieldEl.querySelector('.pick-panel');
+  const draw = () => {
+    box.innerHTML = items.length ? items.map((im, k) => `<div class="bthumb"><img src="${esc(im.url ? thumbUrl(im.url) : im.preview)}" alt=""><button type="button" data-del="${k}" aria-label="移除">×</button></div>`).join('')
+      : '<em>尚未選擇圖片<br><small>可拖曳圖片進來，或點一下這區後按 Ctrl+V 貼上</small></em>';
+    if (panel) panel.innerHTML = (pickFrom || []).length ? pickFrom.map(u => `<button type="button" class="pick ${items.some(im => im.url === u) ? 'on' : ''}" data-u="${esc(u)}"><img src="${esc(thumbUrl(u))}" alt=""></button>`).join('')
+      : '<p class="muted small">這個活動還沒有「活動商品」圖片</p>';
+  };
+  const add = async files => {
+    files = await cropImages(files);
+    files.forEach(file => items.push({ file, preview: URL.createObjectURL(file) }));
+    if (files.length) { state.modalDirty = true; draw(); }
+  };
+  input.addEventListener('change', () => { const fs = [...input.files]; input.value = ''; if (fs.length) add(fs); });
+  box.addEventListener('drop', e => { const fs = imageFilesFrom(e.dataTransfer); if (fs.length) { e.preventDefault(); add(fs); } });
+  box.addEventListener('click', e => { const k = e.target.dataset.del; if (k !== undefined) { items.splice(+k, 1); state.modalDirty = true; draw(); } });
+  fieldEl.querySelector('[data-pick]')?.addEventListener('click', () => panel.classList.toggle('hide'));
+  panel?.addEventListener('click', e => {
+    const b = e.target.closest('[data-u]'); if (!b) return;
+    const u = b.dataset.u, k = items.findIndex(im => im.url === u);
+    k >= 0 ? items.splice(k, 1) : items.push({ url: u });
+    state.modalDirty = true; draw();
+  });
+  fieldEl.addEventListener('pointerdown', () => onActive(add));
+  draw();
+  return { add, getUrls: async () => { const out = []; for (const im of items) out.push(im.url || await db.upload(im.file)); return out; } };
 }
 
 /* ---------------- 表單 ---------------- */
@@ -950,7 +1111,7 @@ function purchaseForm(p, activityId, template) {
   const opt = (arr, val, first) => (first !== undefined ? `<option value="">${first}</option>` : '') + arr.map(o => `<option ${o === val ? 'selected' : ''}>${esc(o)}</option>`).join('');
   const names = state.data.members.map(m => m.name);
   if (v.buyer && !names.includes(v.buyer)) names.push(v.buyer);
-  let getShot;
+  let itemsF, shotsF;
   openModal({
     title: p ? '編輯購買紀錄' : template ? '複製購買紀錄（改好後按儲存）' : '新增購買紀錄',
     body: `<div class="form-grid">
@@ -967,10 +1128,18 @@ function purchaseForm(p, activityId, template) {
       <label class="check"><input type="checkbox" name="paid" ${v.paid ? 'checked' : ''}> 已付款（打勾後不再提醒付款）</label>
       <label>預計交貨時間<input name="delivery_date" type="date" value="${v.delivery_date || ''}"></label>
       <label>或只知道月份<input name="delivery_month" type="month" value="${v.delivery_month || ''}"></label>
-      <div class="full">${imageFieldHTML('原貼文截圖', v.screenshot)}</div>
+      <div class="full">${multiImgHTML('items', '商品圖片（可放多張）', true)}</div>
+      <div class="full">${multiImgHTML('shots', '原貼文截圖（可放多張）', false)}</div>
       <label class="full">備註<textarea name="note" rows="2">${esc(v.note || '')}</textarea></label>
     </div>`,
-    onMount: f => { getShot = bindImageField(f.querySelector('.img-field'), v.screenshot); },
+    onMount: f => {
+      // Ctrl+V 貼上：貼到最後點過的那一區（預設是原貼文截圖）
+      const setActive = (el, add) => { f.querySelectorAll('.mimg').forEach(x => x.classList.toggle('active', x === el)); state.modalPasteMany = add; };
+      const itemsEl = f.querySelector('[data-mimg=items]'), shotsEl = f.querySelector('[data-mimg=shots]');
+      itemsF = bindMultiImg(itemsEl, purchaseItems(v), a.product_images || [], add => setActive(itemsEl, add));
+      shotsF = bindMultiImg(shotsEl, purchaseShots(v), null, add => setActive(shotsEl, add));
+      setActive(shotsEl, shotsF.add);
+    },
     onSave: async f => {
       const g = n => f.elements.namedItem(n).value.trim();   // 用 namedItem，避免和內建的 item() 撞名
       const row = {
@@ -979,13 +1148,16 @@ function purchaseForm(p, activityId, template) {
         amount: g('amount') === '' ? null : Number(g('amount')), amount_note: g('amount_note'),
         pay_date: g('pay_date') || null, paid: f.elements.paid.checked, delivery_date: g('delivery_date') || null, delivery_month: g('delivery_month'), note: g('note')
       };
-      row.screenshot = await getShot();
+      row.item_images = await itemsF.getUrls();
+      row.shot_images = await shotsF.getUrls();
+      row.screenshot = row.shot_images[0] || '';   // 舊欄位保留第一張，讓舊版也看得到
       const what = `${a.name}／${row.item || '未填品項'}`;
       if (p) {
         const patch = diffPatch(p, row);   // 只傳有改的欄位
         if (!Object.keys(patch).length) { toast('沒有修改'); return; }
         await act(`修改購買紀錄：${what}`, () => db.update('purchases', p.id, patch));
-        if (p.screenshot && p.screenshot !== row.screenshot) queueImageDelete([p.screenshot]);
+        const keep = new Set([...row.item_images, ...row.shot_images]);
+        queueImageDelete(imagesOfPurchase(p).filter(u => !keep.has(u)));   // 拿掉的圖（活動商品圖還在用的不會刪）
         state.flashId = p.id;
       }
       else {
@@ -1065,7 +1237,7 @@ const H = {
 
   async move(t) {
     const kind = t.dataset.kind, table = TABLE[kind], it = byId(table, +t.dataset.id), dir = +t.dataset.dir;
-    const list = state.data[table].filter(r => kind === 'game' || r.game_id === it.game_id).sort(bySort);
+    const list = kind === 'activity' ? gameActs(it.game_id) : [...state.data[table]].sort(bySort);
     const i = list.indexOf(it), j = i + dir;
     if (j < 0 || j >= list.length) return;
     [list[i], list[j]] = [list[j], list[i]];
@@ -1123,10 +1295,10 @@ const H = {
   venueOn: () => openVenueDialog(),
   async venueOff() { await setVenue(false); },
   async importExcel() {
-    try { await loadScript('excel.js?v=6'); openImport(); } catch (e) { toast(e.message, true); }
+    try { await loadScript('excel.js?v=7'); openImport(); } catch (e) { toast(e.message, true); }
   },
   async exportExcel() {
-    try { await loadScript('excel.js?v=6'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
+    try { await loadScript('excel.js?v=7'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
   },
   async cleanImages(t) {
     t.disabled = true; t.textContent = '檢查中…';
@@ -1149,6 +1321,14 @@ const H = {
     setTimeout(() => { const i = document.querySelector('.modal input[name=item]'); if (i) { i.focus(); i.select(); } }, 80);
   },
   toggleFilter() { state.showFilter = !state.showFilter; render(); },
+  toggleHideDone() { store.set('ctd_hidedone', !store.get('ctd_hidedone', false)); render(); },
+  foldWanted() { store.set('ctd_fold_wanted', !store.get('ctd_fold_wanted', false)); render(); },
+  async setDone(t) {
+    const a = byId('activities', Number(parseRoute().arg)), v = t.dataset.v;
+    const label = { done: '標記為已完成', open: '改回進行中', auto: '改回自動判斷完成' }[v];
+    try { await act(`${label}：${a.name}`, () => db.update('activities', a.id, { done_mode: v })); toast(label === '改回自動判斷完成' ? '已改回自動判斷' : `已${label}`); } catch (e) {}
+    reload();
+  },
   toggleTableEdit() { state.tableEdit = !state.tableEdit; render(); },
   gameTab(t) {
     const gid = Number(parseRoute().arg), m = store.get('ctd_tab', {});
@@ -1256,6 +1436,8 @@ function imageFilesFrom(dt) {
 
 async function addImageFiles(field, files) {
   if (!files.length || !state.draft) return;
+  files = await cropImages(files);
+  if (!files.length) return;
   toast(`上傳中（${files.length} 張）…`);
   try {
     for (const f of files) { const url = await db.upload(f); state.draft[field] = [...(state.draft[field] || []), url]; }
@@ -1268,7 +1450,7 @@ async function addImageFiles(field, files) {
 
 // 展場模式中不能用的按鈕
 const VENUE_BLOCK = new Set(['addGame', 'addActivity', 'editItem', 'delItem', 'move', 'toggleEdit', 'saveAct', 'rmImg', 'addRem',
-  'addPurchase', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addGuide', 'editGuide', 'addCat', 'editCat', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages']);
+  'addPurchase', 'setDone', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addGuide', 'editGuide', 'addCat', 'editCat', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages']);
 
 /* ---------------- 事件綁定 ---------------- */
 app.addEventListener('click', e => {
@@ -1320,7 +1502,7 @@ app.addEventListener('submit', async e => {
 });
 document.addEventListener('click', e => {
   const img = e.target.closest('img[data-zoom]');
-  if (img) { showLightbox(img.dataset.full || img.src); return; }
+  if (img) { showLightbox(img.dataset.full || img.src, img.dataset.gal ? img.dataset.gal.split('|') : null); return; }
   if (!e.target.closest('.amt')) document.querySelectorAll('.amt.open').forEach(x => x.classList.remove('open'));
 });
 // 拖曳圖片：在可放圖片的區域顯示外框
@@ -1367,8 +1549,11 @@ document.addEventListener('paste', e => {
 });
 
 document.addEventListener('keydown', e => {
+  const lbx = $('.lightbox');
+  if (lbx && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return lbx._go(e.key === 'ArrowLeft' ? -1 : 1); }
   if (e.key !== 'Escape') return;
   const lb = $('.lightbox'); if (lb) return lb.remove();
+  const cr = $('.crop-ov'); if (cr) return cr.querySelector('[data-orig]').click();
   if (modalCloser && !$('.overlay.top')) modalCloser();
 });
 
@@ -1382,6 +1567,64 @@ document.addEventListener('keydown', e => {
 })();
 
 /* ---------------- 拖曳排序（編輯模式） ---------------- */
+function enableSortables() {
+  if (state.editMode) { enableDragSort(); enableGallerySort(); }
+  if (state.tableEdit) enablePurchaseSort();
+}
+// 活動商品／自己要的商品圖片：按住拖曳換順序（按「儲存」才存）
+async function enableGallerySort() {
+  const els = [...document.querySelectorAll('.hscroll[data-gallery]')].filter(el => !el.dataset.sortReady);
+  if (!els.length) return;
+  els.forEach(el => { el.dataset.sortReady = '1'; });
+  try { await loadScript(LIB.sortable); } catch (e) { return; }
+  els.forEach(el => {
+    if (!el.isConnected) return;
+    window.Sortable.create(el, {
+      animation: 150, draggable: '.thumb:not(.add)', filter: '.rm', preventOnFilter: false,
+      delay: 300, delayOnTouchOnly: true, ghostClass: 'drag-ghost',
+      onEnd(ev) {
+        if (ev.oldIndex === ev.newIndex || !state.draft) return;
+        state.draft[el.dataset.gallery] = [...el.querySelectorAll('.thumb[data-u]')].map(t => t.dataset.u);
+        state.pageDirty = true; render();
+      }
+    });
+  });
+}
+// 購買紀錄：按住 ⠿ 拖曳；只有「按群組」時可以拖到別的群組（等於換群組）
+async function enablePurchaseSort() {
+  const tbl = document.querySelector('.ptable.editing');
+  if (!tbl || tbl.dataset.sortReady || isVenue() || !tbl.querySelector('.drag-h')) return;
+  tbl.dataset.sortReady = '1';
+  try { await loadScript(LIB.sortable); } catch (e) { return; }
+  if (!tbl.isConnected) return;
+  const secs = state.pSections || [], mode = state.sortMode, aid = Number(parseRoute().arg);
+  tbl.querySelectorAll('tbody.psec').forEach(tb => {
+    const s = secs[+tb.dataset.sec]; if (!s) return;
+    const cross = mode === 'group' && !s.pinned;
+    window.Sortable.create(tb, {
+      group: cross ? 'pgroup' : 'psec' + tb.dataset.sec, handle: '.drag-h', draggable: '.prow',
+      animation: 150, ghostClass: 'drag-ghost', emptyInsertThreshold: 24,
+      async onEnd(ev) {
+        if (ev.from === ev.to && ev.oldIndex === ev.newIndex) return;
+        const patches = new Map();
+        const put = (id, o) => patches.set(id, { ...(patches.get(id) || {}), ...o });
+        new Set([ev.from, ev.to]).forEach(body => {
+          [...body.querySelectorAll('.prow')].forEach((tr, k) => { const id = +tr.dataset.pid; if (byId('purchases', id)?.sort !== k + 1) put(id, { sort: k + 1 }); });
+        });
+        const moved = byId('purchases', +ev.item.dataset.pid);
+        if (ev.from !== ev.to) {
+          const target = secs[+ev.to.dataset.sec];
+          put(moved.id, { group_name: target.fallback ? '' : target.key });
+        }
+        if (!patches.size) return;
+        const a = byId('activities', aid);
+        const what = ev.from !== ev.to ? `換群組：${a?.name}／${moved?.item || '未填品項'} → ${secs[+ev.to.dataset.sec].title}` : `調整購買紀錄順序：${a?.name}`;
+        try { await act(what, () => Promise.all([...patches].map(([id, o]) => db.update('purchases', id, o)))); } catch (e) {}
+        reload();
+      }
+    });
+  });
+}
 async function enableDragSort() {
   const el = document.querySelector('.grid[data-sortkind]');
   if (!el || el.dataset.sortReady) return;

@@ -105,7 +105,7 @@ select, input, textarea, button { font: inherit; }
 .selwrap select { border: 0; background: transparent; cursor: pointer; padding: 0; }
 .filter-panel { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; background: #faf6ef; padding: 10px 12px; border-radius: 8px; margin-bottom: 10px; font-size: 14px; }
 .table-wrap { overflow-x: auto; }
-.ptable { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 1000px; }
+.ptable { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 1120px; }
 .ptable th { background: #f3efe8; text-align: left; padding: 8px; border-bottom: 2px solid var(--ink); white-space: nowrap; }
 .ptable td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .group-row td { background: #faf6ef; font-weight: 700; }
@@ -370,3 +370,72 @@ details.imp-section h4 { margin-top: 10px; }
 .modal .vp-g { margin-bottom: 4px; font-size: 15px; }
 .vp-items { padding-left: 26px; display: flex; flex-direction: column; }
 .modal .vp-items label.check { margin-bottom: 2px; padding-bottom: 2px; font-size: 14px; align-self: start; }
+
+/* ---- 第 5 版：已完成活動 ---- */
+.card { position: relative; }
+.card.done .cover { filter: grayscale(1); opacity: .6; }
+.card.done .card-title { color: var(--muted); }
+.done-tag { position: absolute; top: 34px; left: 8px; background: var(--gray); color: #fff; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; pointer-events: none; }
+.acts-bar { display: flex; justify-content: flex-end; margin-bottom: 10px; }
+.done-f { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.done-txt { color: var(--gray); font-weight: 700; }
+
+/* ---- 收合「自己要的商品圖片」 ---- */
+h3.fold { cursor: pointer; user-select: none; }
+h3.fold small { font-weight: 400; font-size: 13px; margin-left: 6px; }
+h3.fold:hover { color: var(--accent); }
+
+/* ---- 活動圖片拖曳 ---- */
+.hscroll[data-gallery] .thumb:not(.add) { cursor: grab; }
+.sort-hint { margin: 2px 0 0; }
+
+/* ---- 購買詳情：圖片欄、拖曳 ---- */
+.imgstack { position: relative; display: inline-block; }
+.imgstack .more { position: absolute; right: -4px; bottom: -4px; background: var(--ink); color: #fff; font-size: 12px; line-height: 1; padding: 3px 6px; border-radius: 999px; pointer-events: none; }
+.drag-h { display: inline-grid; place-items: center; width: 28px; cursor: grab; color: var(--muted); font-size: 18px; touch-action: none; user-select: none; }
+.drag-h:hover { color: var(--accent); }
+.ptable tr.empty-row td { text-align: center; color: var(--muted); font-size: 13px; border: 1.5px dashed var(--line); padding: 12px; }
+.paidbtn { white-space: nowrap; }
+.ptable td[data-label=付款時間] { white-space: nowrap; }
+.ptable.editing tr.prow.drag-ghost td { background: var(--accent-soft); }
+
+/* ---- 購買紀錄表單：多張圖片 ---- */
+.mimg { border-radius: 8px; padding: 4px; border: 2px solid transparent; }
+.mimg.active { border-color: var(--accent-soft); }
+.mimg-box { display: flex; gap: 8px; flex-wrap: wrap; min-height: 104px; padding: 4px; border: 1.5px dashed var(--line); border-radius: 8px; align-items: center; background: #faf8f5; }
+.mimg-box em { color: var(--muted); font-style: normal; padding: 0 8px; }
+.mimg-box em small { font-size: 12px; }
+.mimg .row { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.pick-panel { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 8px; background: #f3efe8; border-radius: 8px; }
+.pick-panel.hide { display: none; }
+.pick { width: 80px; height: 80px; padding: 0; border: 3px solid transparent; border-radius: 8px; background: #fff; cursor: pointer; overflow: hidden; position: relative; }
+.pick img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pick.on { border-color: var(--accent); }
+.pick.on::after { content: '✓'; position: absolute; top: 2px; right: 4px; color: #fff; background: var(--accent); border-radius: 50%; width: 20px; height: 20px; font-size: 13px; line-height: 20px; text-align: center; }
+
+/* ---- 看大圖：左右切換 ---- */
+.lb-nav { position: fixed; top: 50%; transform: translateY(-50%); width: 48px; height: 64px; border: 0; border-radius: 10px; background: rgba(255,255,255,.18); color: #fff; font-size: 40px; line-height: 1; cursor: pointer; z-index: 301; }
+.lb-prev { left: 10px; } .lb-next { right: 10px; }
+.lb-nav:hover { background: rgba(255,255,255,.32); }
+.lb-count { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(0,0,0,.5); padding: 4px 12px; border-radius: 999px; font-size: 14px; z-index: 301; }
+
+/* ---- 裁切圖片 ---- */
+.crop-ov { z-index: 400; }
+.crop-modal { width: min(900px, calc(100vw - 24px)); }
+.crop-wrap { display: grid; place-items: center; background: #2b2b2b; border-radius: 8px; padding: 10px; }
+.crop-stage { position: relative; display: inline-block; line-height: 0; touch-action: none; user-select: none; cursor: crosshair; }
+.crop-stage img { max-width: 100%; max-height: 62vh; display: block; pointer-events: none; }
+.crop-rect { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0,0,0,.55); cursor: move; }
+.crop-rect.hide { display: none; }
+.crop-rect i { position: absolute; width: 18px; height: 18px; background: #fff; border: 2px solid var(--accent); border-radius: 50%; }
+.crop-rect i[data-h=nw] { left: -10px; top: -10px; cursor: nwse-resize; }
+.crop-rect i[data-h=ne] { right: -10px; top: -10px; cursor: nesw-resize; }
+.crop-rect i[data-h=sw] { left: -10px; bottom: -10px; cursor: nesw-resize; }
+.crop-rect i[data-h=se] { right: -10px; bottom: -10px; cursor: nwse-resize; }
+.crop-wrap { overflow: hidden; }
+@media (max-width: 700px) {
+  .crop-rect i { width: 24px; height: 24px; }
+  .crop-rect i[data-h=nw] { left: -13px; top: -13px; } .crop-rect i[data-h=ne] { right: -13px; top: -13px; }
+  .crop-rect i[data-h=sw] { left: -13px; bottom: -13px; } .crop-rect i[data-h=se] { right: -13px; bottom: -13px; }
+  .lb-nav { width: 40px; height: 54px; font-size: 32px; }
+}
