@@ -483,6 +483,14 @@ function guideForm(guide, gid) {
       f.querySelector('[data-addbattle]').addEventListener('click', () => { battles.push({ name: '', images: [], content: '' }); active = battles.length - 1; state.modalDirty = true; draw(); });
       f.elements.category.addEventListener('change', () => f.querySelector('.newcat').classList.toggle('hide', f.elements.category.value !== '__new__'));
       state.modalPasteMany = files => addFiles(active, files);   // Ctrl+V 貼到目前點選的那場戰鬥
+      bindImgMenu(box, t => {
+        const del = t.closest?.('.bthumb')?.querySelector('[data-delimg]'); if (!del) return null;
+        const [i, k] = del.dataset.delimg.split(':').map(Number), im = battles[i].images[k];
+        return {
+          async onCrop() { const f = await cropExisting(im.url || im.preview); if (f) { const j = battles[i].images.indexOf(im); if (j >= 0) battles[i].images[j] = { file: f, preview: URL.createObjectURL(f) }; state.modalDirty = true; draw(); } },
+          onRemove() { const j = battles[i].images.indexOf(im); if (j >= 0) battles[i].images.splice(j, 1); state.modalDirty = true; draw(); }
+        };
+      });
     },
     onSave: async f => {
       const title = f.elements.title.value.trim();
@@ -894,6 +902,61 @@ function showLightbox(src, list) {
   document.body.appendChild(el);
 }
 
+/* ---------------- 已放上去的圖片：右鍵（手機長按）→ 裁切／移除 ---------------- */
+// 把已經放上去的圖片拿來重新裁切；按「取消」回傳 null
+async function cropExisting(src) {
+  try {
+    const b = await (await fetch(src)).blob();
+    return await cropOne(new File([b], 'image.' + (b.type.split('/')[1] || 'jpg'), { type: b.type || 'image/jpeg' }), 0, 1, true);
+  } catch (e) { toast('讀不到這張圖片，無法裁切', true); return null; }
+}
+function imgMenu(x, y, h) {
+  document.querySelectorAll('.img-menu').forEach(m => m.remove());
+  const m = document.createElement('div'); m.className = 'img-menu';
+  m.innerHTML = '<button type="button" data-m="crop">✂ 裁切這張</button><button type="button" data-m="rm" class="danger">🗑 移除</button>';
+  document.body.appendChild(m);
+  m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + 'px';
+  m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + 'px';
+  const close = () => { m.remove(); document.removeEventListener('pointerdown', outside, true); window.removeEventListener('scroll', close, true); };
+  const outside = e => { if (!m.contains(e.target)) close(); };
+  setTimeout(() => { document.addEventListener('pointerdown', outside, true); window.addEventListener('scroll', close, true); }, 0);
+  m.addEventListener('click', e => {
+    const b = e.target.closest('[data-m]'); if (!b) return;
+    close(); b.dataset.m === 'crop' ? h.onCrop() : h.onRemove();
+  });
+}
+// find(點到的元素) → { onCrop, onRemove }，不是圖片就回傳 null
+function bindImgMenu(root, find) {
+  root.addEventListener('contextmenu', e => { const h = find(e.target); if (!h) return; e.preventDefault(); imgMenu(e.clientX, e.clientY, h); });
+  let timer = null, start = null, suppress = false;
+  root.addEventListener('click', e => { if (suppress) { suppress = false; e.preventDefault(); e.stopPropagation(); } }, true);   // 長按放開後不要再當成「點一下」
+  root.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch') return;
+    const h = find(e.target); if (!h) return;
+    start = { x: e.clientX, y: e.clientY };
+    suppress = false;
+    timer = setTimeout(() => { timer = null; if (!draggingSort) { suppress = true; imgMenu(start.x, start.y, h); } }, 550);   // 手機長按
+  });
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  root.addEventListener('pointermove', e => { if (timer && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancel(); });
+  root.addEventListener('pointerup', cancel); root.addEventListener('pointercancel', cancel);
+}
+// 活動頁「編輯頁面」裡的圖片
+bindImgMenu(app, t => {
+  if (!state.editMode || !state.draft) return null;
+  const th = t.closest?.('[data-gallery] .thumb[data-u]'); if (!th) return null;
+  const field = th.closest('[data-gallery]').dataset.gallery, k = [...th.parentNode.querySelectorAll('.thumb[data-u]')].indexOf(th);
+  return {
+    async onCrop() {
+      const f = await cropExisting(th.dataset.u); if (!f) return;
+      toast('上傳中…');
+      try { const u = await db.upload(f); state.draft[field] = state.draft[field].map((x, i) => i === k ? u : x); state.pageDirty = true; render(); toast('已裁切，記得按「儲存」'); }
+      catch (e) { toast('上傳失敗：' + e.message, true); }
+    },
+    onRemove() { state.draft[field] = state.draft[field].filter((_, i) => i !== k); state.pageDirty = true; render(); }
+  };
+});
+
 /* ---------------- 裁切圖片（新增圖片時） ---------------- */
 // 一張一張問：拉框裁切、用原圖、或不要這張；多張時可以「剩下的都用原圖」
 async function cropImages(files) {
@@ -905,17 +968,17 @@ async function cropImages(files) {
   }
   return out;
 }
-function cropOne(file, i, n) {
+function cropOne(file, i, n, edit) {
   return new Promise(resolve => {
     const url = URL.createObjectURL(file);
     const el = document.createElement('div'); el.className = 'overlay top crop-ov';
     el.innerHTML = `<div class="modal crop-modal" role="dialog">
       <div class="modal-head"><h2>裁切圖片${n > 1 ? `（第 ${i + 1}／${n} 張）` : ''}</h2></div>
-      <p class="muted small">在圖片上拖曳，框出要留下的範圍；框框可以移動，拉四個角可以調整大小。不用裁切就按「用原圖」。</p>
+      <p class="muted small">在圖片上拖曳，框出要留下的範圍；框框可以移動，拉四個角可以調整大小。${edit ? '' : '不用裁切就按「用原圖」。'}</p>
       <div class="crop-wrap"><div class="crop-stage"><img src="${url}" draggable="false" alt=""><div class="crop-rect hide"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div></div></div>
-      <div class="modal-foot"><button type="button" class="btn" data-skip>不要這張</button><span class="sp"></span>
+      <div class="modal-foot">${edit ? '' : '<button type="button" class="btn" data-skip>不要這張</button>'}<span class="sp"></span>
         ${n - i > 1 ? '<button type="button" class="btn" data-all>剩下的都用原圖</button>' : ''}
-        <button type="button" class="btn" data-orig>用原圖</button><button type="button" class="btn primary" data-ok disabled>裁切</button></div></div>`;
+        <button type="button" class="btn" data-orig>${edit ? '取消' : '用原圖'}</button><button type="button" class="btn primary" data-ok disabled>裁切</button></div></div>`;
     document.body.appendChild(el);
     const stage = el.querySelector('.crop-stage'), img = stage.querySelector('img'), box = stage.querySelector('.crop-rect'), ok = el.querySelector('[data-ok]');
     let r = null, drag = null;
@@ -950,8 +1013,8 @@ function cropOne(file, i, n) {
     const end = () => { drag = null; if (r && (r.w < 8 || r.h < 8)) r = null; draw(); };
     stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end);
     const done = v => { el.remove(); URL.revokeObjectURL(url); resolve(v); };
-    el.querySelector('[data-skip]').onclick = () => done(null);
-    el.querySelector('[data-orig]').onclick = () => done(file);
+    el.querySelector('[data-skip]')?.addEventListener('click', () => done(null));
+    el.querySelector('[data-orig]').onclick = () => done(edit ? null : file);
     el.querySelector('[data-all]')?.addEventListener('click', () => done('all'));
     ok.onclick = () => {
       const sc = img.naturalWidth / img.getBoundingClientRect().width;
@@ -989,7 +1052,7 @@ function multiImgHTML(key, label, pick) {
   return `<div class="field mimg" data-mimg="${key}"><span>${label}</span>
     <div class="mimg-box dropzone"></div>
     <div class="row"><label class="btn small file-btn">上傳圖片<input type="file" accept="image/*" multiple hidden></label>
-      ${pick ? '<button type="button" class="btn small" data-pick>從活動商品圖選擇 ▾</button>' : ''}</div>
+      ${pick ? '<button type="button" class="btn small" data-pick>從活動圖片選擇 ▾</button>' : ''}</div>
     ${pick ? '<div class="pick-panel hide"></div>' : ''}</div>`;
 }
 let mimgDrag = null;   // 正在把圖從一個圖片區拖到另一個
@@ -999,8 +1062,10 @@ function bindMultiImg(fieldEl, urls, pickFrom, onActive) {
   const draw = () => {
     box.innerHTML = items.length ? items.map((im, k) => `<div class="bthumb" draggable="true" data-k="${k}" title="可以拖到另一個圖片區"><img src="${esc(im.url ? thumbUrl(im.url) : im.preview)}" alt="" draggable="false"><button type="button" data-del="${k}" aria-label="移除">×</button></div>`).join('')
       : '<em>尚未選擇圖片<br><small>可拖曳圖片進來，或點一下這區後按 Ctrl+V 貼上</small></em>';
-    if (panel) panel.innerHTML = (pickFrom || []).length ? pickFrom.map(u => `<button type="button" class="pick ${items.some(im => im.url === u) ? 'on' : ''}" data-u="${esc(u)}"><img src="${esc(thumbUrl(u))}" alt=""></button>`).join('')
-      : '<p class="muted small">這個活動還沒有「活動商品」圖片</p>';
+    const groups = (pickFrom || []).filter(g => g.urls.length);
+    if (panel) panel.innerHTML = groups.length ? groups.map(g => `<div class="pick-group"><b>${esc(g.label)}</b><div class="pick-row">${g.urls.map(u =>
+        `<button type="button" class="pick ${items.some(im => im.url === u) ? 'on' : ''}" data-u="${esc(u)}"><img src="${esc(thumbUrl(u))}" alt=""></button>`).join('')}</div></div>`).join('')
+      : '<p class="muted small">這個活動還沒有「活動商品」或「自己要的商品」圖片</p>';
   };
   const add = async files => {
     files = await cropImages(files);
@@ -1040,6 +1105,14 @@ function bindMultiImg(fieldEl, urls, pickFrom, onActive) {
   });
   fieldEl.addEventListener('pointerdown', () => onActive(add));
   fieldEl.addEventListener('mouseenter', () => onActive(add));   // 滑鼠移到哪一區，Ctrl+V 就貼到哪一區
+  bindImgMenu(box, t => {
+    const el = t.closest?.('[data-k]'); if (!el) return null;
+    const k = +el.dataset.k, im = items[k];
+    return {
+      async onCrop() { const f = await cropExisting(im.url || im.preview); if (f) { items[items.indexOf(im)] = { file: f, preview: URL.createObjectURL(f) }; state.modalDirty = true; draw(); } },
+      onRemove() { const i = items.indexOf(im); if (i >= 0) items.splice(i, 1); state.modalDirty = true; draw(); }
+    };
+  });
   draw();
   return { add, getUrls: async () => { const out = []; for (const im of items) out.push(im.url || await db.upload(im.file)); return out; } };
 }
@@ -1159,7 +1232,8 @@ function purchaseForm(p, activityId, template) {
       // Ctrl+V 貼上：貼到最後點過的那一區（預設是原貼文截圖）
       const setActive = (el, add) => { f.querySelectorAll('.mimg').forEach(x => x.classList.toggle('active', x === el)); state.modalPasteMany = add; };
       const itemsEl = f.querySelector('[data-mimg=items]'), shotsEl = f.querySelector('[data-mimg=shots]');
-      itemsF = bindMultiImg(itemsEl, purchaseItems(v), a.product_images || [], add => setActive(itemsEl, add));
+      const pickFrom = [{ label: '活動商品', urls: a.product_images || [] }, { label: '自己要的商品', urls: (a.wanted_images || []).filter(u => !(a.product_images || []).includes(u)) }];
+      itemsF = bindMultiImg(itemsEl, purchaseItems(v), pickFrom, add => setActive(itemsEl, add));
       shotsF = bindMultiImg(shotsEl, purchaseShots(v), null, add => setActive(shotsEl, add));
       setActive(shotsEl, shotsF.add);
     },
@@ -1318,10 +1392,10 @@ const H = {
   venueOn: () => openVenueDialog(),
   async venueOff() { await setVenue(false); },
   async importExcel() {
-    try { await loadScript('excel.js?v=8'); openImport(); } catch (e) { toast(e.message, true); }
+    try { await loadScript('excel.js?v=9'); openImport(); } catch (e) { toast(e.message, true); }
   },
   async exportExcel() {
-    try { await loadScript('excel.js?v=8'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
+    try { await loadScript('excel.js?v=9'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
   },
   async cleanImages(t) {
     t.disabled = true; t.textContent = '檢查中…';

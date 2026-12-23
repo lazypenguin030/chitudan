@@ -442,3 +442,13 @@ h3.fold:hover { color: var(--accent); }
   .crop-rect i[data-h=sw] { left: -13px; bottom: -13px; } .crop-rect i[data-h=se] { right: -13px; bottom: -13px; }
   .lb-nav { width: 40px; height: 54px; font-size: 32px; }
 }
+
+/* ---- 圖片右鍵／長按選單 ---- */
+.img-menu { position: fixed; z-index: 500; background: #fff; border: 1.5px solid var(--ink); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.2); padding: 4px; display: flex; flex-direction: column; min-width: 140px; }
+.img-menu button { border: 0; background: none; text-align: left; padding: 9px 12px; border-radius: 6px; font: inherit; font-size: 14px; cursor: pointer; }
+.img-menu button:hover { background: var(--accent-soft); }
+.img-menu button.danger { color: var(--red); }
+.mimg-box .bthumb img, .bimgs .bthumb img, .hscroll[data-gallery] .thumb img { -webkit-touch-callout: none; }
+.pick-panel { flex-direction: column; }
+.pick-group b { display: block; font-size: 13px; margin-bottom: 4px; }
+.pick-row { display: flex; gap: 8px; flex-wrap: wrap; }
