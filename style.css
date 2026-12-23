@@ -401,7 +401,10 @@ h3.fold:hover { color: var(--accent); }
 
 /* ---- 購買紀錄表單：多張圖片 ---- */
 .mimg { border-radius: 8px; padding: 4px; border: 2px solid transparent; }
-.mimg.active { border-color: var(--accent-soft); }
+.mimg.active { border-color: var(--accent); background: #fffaf7; }
+.mimg.active > span::after { content: '　← Ctrl+V 會貼到這裡'; color: var(--accent); font-size: 12px; font-weight: 700; }
+.mimg-box.dragover, .mimg-box.dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); }
+.mimg-box .bthumb { cursor: grab; }
 .mimg-box { display: flex; gap: 8px; flex-wrap: wrap; min-height: 104px; padding: 4px; border: 1.5px dashed var(--line); border-radius: 8px; align-items: center; background: #faf8f5; }
 .mimg-box em { color: var(--muted); font-style: normal; padding: 0 8px; }
 .mimg-box em small { font-size: 12px; }

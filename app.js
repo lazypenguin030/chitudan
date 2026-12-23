@@ -992,11 +992,12 @@ function multiImgHTML(key, label, pick) {
       ${pick ? '<button type="button" class="btn small" data-pick>從活動商品圖選擇 ▾</button>' : ''}</div>
     ${pick ? '<div class="pick-panel hide"></div>' : ''}</div>`;
 }
+let mimgDrag = null;   // 正在把圖從一個圖片區拖到另一個
 function bindMultiImg(fieldEl, urls, pickFrom, onActive) {
   const items = (urls || []).map(url => ({ url }));
   const box = fieldEl.querySelector('.mimg-box'), input = fieldEl.querySelector('input[type=file]'), panel = fieldEl.querySelector('.pick-panel');
   const draw = () => {
-    box.innerHTML = items.length ? items.map((im, k) => `<div class="bthumb"><img src="${esc(im.url ? thumbUrl(im.url) : im.preview)}" alt=""><button type="button" data-del="${k}" aria-label="移除">×</button></div>`).join('')
+    box.innerHTML = items.length ? items.map((im, k) => `<div class="bthumb" draggable="true" data-k="${k}" title="可以拖到另一個圖片區"><img src="${esc(im.url ? thumbUrl(im.url) : im.preview)}" alt="" draggable="false"><button type="button" data-del="${k}" aria-label="移除">×</button></div>`).join('')
       : '<em>尚未選擇圖片<br><small>可拖曳圖片進來，或點一下這區後按 Ctrl+V 貼上</small></em>';
     if (panel) panel.innerHTML = (pickFrom || []).length ? pickFrom.map(u => `<button type="button" class="pick ${items.some(im => im.url === u) ? 'on' : ''}" data-u="${esc(u)}"><img src="${esc(thumbUrl(u))}" alt=""></button>`).join('')
       : '<p class="muted small">這個活動還沒有「活動商品」圖片</p>';
@@ -1007,7 +1008,28 @@ function bindMultiImg(fieldEl, urls, pickFrom, onActive) {
     if (files.length) { state.modalDirty = true; draw(); }
   };
   input.addEventListener('change', () => { const fs = [...input.files]; input.value = ''; if (fs.length) add(fs); });
-  box.addEventListener('drop', e => { const fs = imageFilesFrom(e.dataTransfer); if (fs.length) { e.preventDefault(); add(fs); } });
+  // 拖曳：電腦裡的圖片檔、網頁上的圖片，或從另一個圖片區把圖搬過來
+  box.addEventListener('dragstart', e => {
+    const t = e.target.closest('[data-k]'); if (!t) return;
+    mimgDrag = { from: fieldEl, take: () => items.splice(+t.dataset.k, 1)[0], redraw: draw };
+    e.dataTransfer.setData('text/plain', 'ctd-move'); e.dataTransfer.effectAllowed = 'move';
+  });
+  box.addEventListener('dragend', () => { setTimeout(() => { mimgDrag = null; }, 0); });
+  box.addEventListener('dragover', e => { if (mimgDrag && mimgDrag.from !== fieldEl) { e.preventDefault(); box.classList.add('dragover'); } });
+  box.addEventListener('drop', async e => {
+    e.preventDefault(); e.stopPropagation(); box.classList.remove('dragover');
+    onActive(add);
+    if (mimgDrag) {   // 從另一個圖片區搬過來
+      if (mimgDrag.from === fieldEl) return;
+      const im = mimgDrag.take(); mimgDrag.redraw(); mimgDrag = null;
+      if (im && !(im.url && items.some(x => x.url === im.url))) items.push(im);
+      state.modalDirty = true; draw(); return;
+    }
+    const r = await dropImages(e.dataTransfer);
+    r.urls.forEach(u => { if (!items.some(im => im.url === u)) items.push({ url: u }); });
+    if (r.urls.length) { state.modalDirty = true; draw(); }
+    if (r.files.length) add(r.files);
+  });
   box.addEventListener('click', e => { const k = e.target.dataset.del; if (k !== undefined) { items.splice(+k, 1); state.modalDirty = true; draw(); } });
   fieldEl.querySelector('[data-pick]')?.addEventListener('click', () => panel.classList.toggle('hide'));
   panel?.addEventListener('click', e => {
@@ -1017,6 +1039,7 @@ function bindMultiImg(fieldEl, urls, pickFrom, onActive) {
     state.modalDirty = true; draw();
   });
   fieldEl.addEventListener('pointerdown', () => onActive(add));
+  fieldEl.addEventListener('mouseenter', () => onActive(add));   // 滑鼠移到哪一區，Ctrl+V 就貼到哪一區
   draw();
   return { add, getUrls: async () => { const out = []; for (const im of items) out.push(im.url || await db.upload(im.file)); return out; } };
 }
@@ -1295,10 +1318,10 @@ const H = {
   venueOn: () => openVenueDialog(),
   async venueOff() { await setVenue(false); },
   async importExcel() {
-    try { await loadScript('excel.js?v=7'); openImport(); } catch (e) { toast(e.message, true); }
+    try { await loadScript('excel.js?v=8'); openImport(); } catch (e) { toast(e.message, true); }
   },
   async exportExcel() {
-    try { await loadScript('excel.js?v=7'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
+    try { await loadScript('excel.js?v=8'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
   },
   async cleanImages(t) {
     t.disabled = true; t.textContent = '檢查中…';
@@ -1434,6 +1457,32 @@ function imageFilesFrom(dt) {
   return files.filter(f => f.type.startsWith('image/'));
 }
 
+// 拖曳的不是檔案、而是網頁上的圖片（別的網站、或這個網站裡的圖）：取出圖片網址
+function imageUrlFrom(dt) {
+  if (!dt) return '';
+  let u = (dt.getData('text/uri-list') || '').split(/\r?\n/).find(x => x && !x.startsWith('#')) || '';
+  if (!u) { const m = (dt.getData('text/html') || '').match(/<img[^>]+src="([^"]+)"/i); if (m) u = m[1].replace(/&amp;/g, '&'); }
+  return u.trim();
+}
+// 拖進來的東西 → { files: 要上傳的檔案, urls: 雲端上已經有的圖（直接用，不用重新上傳） }
+async function dropImages(dt) {
+  const files = imageFilesFrom(dt);
+  if (files.length) return { files, urls: [] };
+  const u = imageUrlFrom(dt);
+  if (!u) return { files: [], urls: [] };
+  if (storagePath(u)) return { files: [], urls: [u.replace(/_t\.jpg$/, '.jpg')] };   // 縮圖換成原圖
+  try {
+    const b = await (await fetch(u)).blob();
+    if (!b.type.startsWith('image/')) throw new Error();
+    return { files: [new File([b], 'image.' + (b.type.split('/')[1] || 'jpg'), { type: b.type })], urls: [] };
+  } catch (e) {
+    toast('這張圖片無法直接拖進來（網站不允許）。請在圖片上按右鍵「複製圖片」，再點一下要放的區域按 Ctrl+V', true);
+    return { files: [], urls: [] };
+  }
+}
+const isDragTypes = dt => [...(dt?.types || [])].some(t => t === 'Files' || t === 'text/uri-list' || t === 'text/html');
+let draggingSort = false;   // 正在用拖曳調整順序（不是要加新圖）
+
 async function addImageFiles(field, files) {
   if (!files.length || !state.draft) return;
   files = await cropImages(files);
@@ -1508,20 +1557,30 @@ document.addEventListener('click', e => {
 // 拖曳圖片：在可放圖片的區域顯示外框
 let activeGallery = null;   // 最後點過、或滑鼠停留的圖片區（貼上時放這裡）
 document.addEventListener('dragover', e => {
-  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+  if (draggingSort || !isDragTypes(e.dataTransfer)) return;
+  const isFile = [...e.dataTransfer.types].includes('Files');
+  if (!isFile && !e.target.closest?.('.dropzone')) return;   // 網頁圖片只在可以放圖的區域接受
   e.preventDefault();   // 避免瀏覽器直接打開圖片
   document.querySelectorAll('.dropzone.dragover').forEach(z => z.classList.remove('dragover'));
   e.target.closest?.('.dropzone')?.classList.add('dragover');
 });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.querySelectorAll('.dragover').forEach(z => z.classList.remove('dragover')); });
-document.addEventListener('drop', e => {
-  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+document.addEventListener('drop', async e => {
+  if (draggingSort || !isDragTypes(e.dataTransfer)) return;
+  const isFile = [...e.dataTransfer.types].includes('Files');
+  if (!isFile && !e.target.closest?.('.dropzone')) return;
   e.preventDefault();
   document.querySelectorAll('.dragover').forEach(z => z.classList.remove('dragover'));
   const zone = e.target.closest?.('[data-gallery]');
-  if (zone && !state.modalOpen) {
-    const files = imageFilesFrom(e.dataTransfer);
-    if (files.length) addImageFiles(zone.dataset.gallery, files); else toast('只能放圖片檔', true);
+  if (zone && !state.modalOpen && state.draft) {
+    const field = zone.dataset.gallery, r = await dropImages(e.dataTransfer);
+    if (r.urls.length) {
+      const have = state.draft[field] || [];
+      state.draft[field] = [...have, ...r.urls.filter(u => !have.includes(u))];
+      state.pageDirty = true; render(); toast('已加入，記得按「儲存」');
+    }
+    if (r.files.length) addImageFiles(field, r.files);
+    else if (!r.urls.length && isFile) toast('只能放圖片檔', true);
   }
 });
 app.addEventListener('mouseover', e => { const z = e.target.closest('[data-gallery]'); if (z) setActiveGallery(z.dataset.gallery); });
@@ -1582,7 +1641,9 @@ async function enableGallerySort() {
     window.Sortable.create(el, {
       animation: 150, draggable: '.thumb:not(.add)', filter: '.rm', preventOnFilter: false,
       delay: 300, delayOnTouchOnly: true, ghostClass: 'drag-ghost',
+      onStart() { draggingSort = true; },
       onEnd(ev) {
+        draggingSort = false;
         if (ev.oldIndex === ev.newIndex || !state.draft) return;
         state.draft[el.dataset.gallery] = [...el.querySelectorAll('.thumb[data-u]')].map(t => t.dataset.u);
         state.pageDirty = true; render();
