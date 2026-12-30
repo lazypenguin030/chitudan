@@ -52,8 +52,11 @@ const preorderText = p => { if (!p) return '—'; const [y, m] = p.split('-'); r
 
 /* ---------------- 程式狀態 ---------------- */
 const state = {
-  data: { members: [], games: [], activities: [], reminders: [], purchases: [], app_settings: [], guide_categories: [], guides: [] },
+  data: { members: [], games: [], activities: [], reminders: [], purchases: [], app_settings: [], guide_categories: [], guides: [], ledger: [] },
   guideQ: '',             // 攻略搜尋文字
+  openRows: new Set(),    // 手機版展開詳情的購買紀錄
+  allFilter: 'all',       // 全部吃土單：全部／已完成／未完成／殘念
+  moneyTab: 'all',        // 金錢頁分頁
   openGuides: new Set(),  // 展開中的攻略
   editMode: false,
   draft: null,        // 活動頁「編輯中」的暫存資料
@@ -163,6 +166,7 @@ function renderPage() {
   if (name === 'settings') return renderSettings();
   if (name === 'search') return renderSearch(arg);
   if (name === 'reminders') return renderAllReminders();
+  if (name === 'money') return renderMoney();
   return renderHome();
 }
 
@@ -194,6 +198,7 @@ setInterval(autoSync, 60000);
 function topbar(crumbs, buttons = '') {
   return `<header class="topbar">
     <div class="brand-row">
+      <button class="menu-btn" data-act="openMenu" aria-label="選單" title="快速前往">☰</button>
       <a class="brand" href="#/">吃土單查詢</a>
       <nav class="crumbs">${crumbs.map((c, i) => c.href && i < crumbs.length - 1 ? `<a href="${c.href}">${esc(c.text)}</a>` : `<span>${esc(c.text)}</span>`).join('<i>›</i>')}</nav>
     </div>
@@ -204,7 +209,7 @@ function topbar(crumbs, buttons = '') {
       <a class="btn" href="#/settings">設定</a>
     </div>
   </header>
-  <div id="netbar" class="netbar ${isVenue() ? 'venue' : ''}">${netbarHTML()}</div>
+  <div id="netbar" class="netbar ${isVenue() ? 'venue' : ''}">${netbarHTML()}</div>${backupBanner()}
   ${USE_CLOUD ? '' : '<div class="demo-banner">試用模式：資料只存在這個瀏覽器，不會和朋友同步。設定方法請看「使用說明.md」。</div>'}`;
 }
 // 網路狀態列：「載入最新資料中…」、展場模式、手動更新
@@ -322,18 +327,151 @@ function renderGame(id) {
   const shown = hideDone ? acts.filter(a => !isActDone(a)) : acts;
   const tab = gameTab(id);
   const nGuides = state.data.guides.filter(x => x.game_id === id).length;
-  const buttons = tab === 'guides' ? addBtn('新增攻略', 'addGuide') + editBtn() : addBtn('新增活動', 'addActivity') + editBtn();
+  const nAll = state.data.purchases.filter(p => acts.some(a => a.id === p.activity_id)).length;
+  const buttons = tab === 'guides' ? addBtn('新增攻略', 'addGuide') + editBtn() : tab === 'all' ? '' : addBtn('新增活動', 'addActivity') + editBtn();
   app.innerHTML = topbar([{ text: g.name }], buttons) + `
     <main class="page">
       ${reminderBar(collectReminders(acts.map(a => a.id)), {})}
       <div class="tabs">
         <button class="tab ${tab === 'acts' ? 'on' : ''}" data-act="gameTab" data-tab="acts">周邊活動 <small>${acts.length}</small></button>
+        <button class="tab ${tab === 'all' ? 'on' : ''}" data-act="gameTab" data-tab="all">全部吃土單 <small>${nAll}</small></button>
         <button class="tab ${tab === 'guides' ? 'on' : ''}" data-act="gameTab" data-tab="guides">遊戲攻略 <small>${nGuides}</small></button>
       </div>
-      ${tab === 'guides' ? guidesHTML(g) : `${editHint()}
+      ${tab === 'guides' ? guidesHTML(g) : tab === 'all' ? allPurchasesHTML(acts) : `${editHint()}
         ${nDone && !state.editMode ? `<div class="acts-bar"><button class="btn small ${hideDone ? 'on' : ''}" data-act="toggleHideDone">${hideDone ? `顯示已完成（${nDone}）` : `隱藏已完成（${nDone}）`}</button></div>` : ''}
         ${!acts.length ? empty('還沒有活動，按右上角「新增活動」開始吧！') : shown.length ? grid(shown, 'activity') : empty(`${nDone} 個活動都已完成，按「顯示已完成」查看`)}`}
     </main>`;
+}
+
+/* ---------------- 全部吃土單（遊戲裡所有活動的購買紀錄） ---------------- */
+const ALL_FILTERS = { all: ['全部', null], done: ['已完成', ['已交貨']], todo: ['未完成', ['成功', '未喊單']], fail: ['殘念', ['失敗']] };
+function allPurchasesHTML(acts) {
+  const order = new Map(acts.map((a, i) => [a.id, i]));
+  const dkey = p => p.delivery_date || (p.delivery_month ? p.delivery_month + '-99' : '9999');
+  const mine = state.data.purchases.filter(p => order.has(p.activity_id))
+    .sort((x, y) => order.get(x.activity_id) - order.get(y.activity_id) || dkey(x).localeCompare(dkey(y)) || x.id - y.id);
+  const f = ALL_FILTERS[state.allFilter] ? state.allFilter : 'all';
+  const pick = k => ALL_FILTERS[k][1] ? mine.filter(p => ALL_FILTERS[k][1].includes(p.status)) : mine;
+  const list = pick(f);
+  const total = f === 'all' ? sumOf(list) : list.reduce((t, p) => t + (Number(p.amount) || 0), 0);
+  return `<div class="all-filter">${Object.keys(ALL_FILTERS).map(k => `<button class="chip ${k === f ? 'on' : ''} f-${k}" data-act="allFilter" data-f="${k}">${ALL_FILTERS[k][0]} <small>${pick(k).length}</small></button>`).join('')}</div>
+    ${!list.length ? empty(mine.length ? '這一類沒有紀錄' : '這個遊戲還沒有購買紀錄') : `<div class="table-wrap" data-sk="all-${f}"><table class="ptable alltable">
+      <thead><tr><th>活動</th><th>狀態</th><th>類型</th><th>購買者</th><th>代購商</th><th>品項</th><th>金額</th><th>付款時間</th><th>預計交貨</th><th>商品圖片</th><th>原貼文截圖</th><th>備註</th></tr></thead>
+      <tbody class="psec">${list.map(p => rowHTML(p, { actCol: true })).join('')}</tbody>
+      <tfoot><tr class="total-row"><td colspan="12">${f === 'all' ? '全部合計' : `「${ALL_FILTERS[f][0]}」合計`} <b>${money(total)}</b>
+        <small class="muted">${f === 'all' ? '（成功＋已交貨；失敗、未喊單不算）' : `（共 ${list.length} 筆）`}</small></td></tr></tfoot>
+    </table></div>`}`;
+}
+
+/* ---------------- ☰ 快速選單 ---------------- */
+function openMenu() {
+  document.querySelector('.drawer-ov')?.remove();
+  const games = [...state.data.games].sort(bySort), cur = parseRoute();
+  const el = document.createElement('div'); el.className = 'drawer-ov';
+  el.innerHTML = `<nav class="drawer" aria-label="快速選單">
+    <div class="drawer-head"><b>吃土單查詢</b><button class="x" data-close aria-label="關閉">×</button></div>
+    <a href="#/" class="d-link">🏠 主頁</a>
+    <a href="#/reminders" class="d-link">🔔 全部提醒</a>
+    <a href="#/money" class="d-link">💰 金錢 <small class="${ledgerBalance() < 0 ? 'neg' : ''}">${money(ledgerBalance())}</small></a>
+    <a href="#/settings" class="d-link">⚙ 設定</a>
+    <div class="d-title">遊戲</div>
+    ${games.map(g => {
+      const acts = gameActs(g.id), open = (cur.name === 'game' && +cur.arg === g.id) || (cur.name === 'activity' && byId('activities', +cur.arg)?.game_id === g.id);
+      return `<details ${open ? 'open' : ''}><summary><a href="#/game/${g.id}">${esc(g.name)}</a><small>${acts.length}</small></summary>
+        ${acts.map(a => `<a href="#/activity/${a.id}" class="d-act ${isActDone(a) ? 'done' : ''} ${cur.name === 'activity' && +cur.arg === a.id ? 'cur' : ''}">${esc(a.name)}${isActDone(a) ? ' ✓' : ''}</a>`).join('') || '<span class="muted small d-act">還沒有活動</span>'}</details>`;
+    }).join('') || '<p class="muted small">還沒有遊戲</p>'}
+  </nav>`;
+  document.body.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  const close = () => { el.classList.remove('show'); setTimeout(() => el.remove(), 200); };
+  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]') || e.target.closest('a')) close(); });
+}
+
+/* ---------------- 金錢（大家共用一個餘額） ---------------- */
+const ledgerBalance = () => (state.data.ledger || []).reduce((t, x) => t + (Number(x.amount) || 0), 0);
+const purchaseTitle = p => { const a = byId('activities', p.activity_id), g = a && byId('games', a.game_id); return [g?.name, a?.name, p.item || '未填品項'].filter(Boolean).join('／'); };
+// 還沒記帳的購買紀錄：只算「成功」「已交貨」，而且有填金額
+function unpaidPurchases() {
+  const done = new Set((state.data.ledger || []).map(x => x.purchase_id).filter(Boolean));
+  return state.data.purchases.filter(p => COUNTED.includes(p.status) && !done.has(p.id) && p.amount !== null && p.amount !== undefined && p.amount !== '');
+}
+function renderMoney() {
+  const L = [...(state.data.ledger || [])].sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.id - a.id);
+  const bal = ledgerBalance(), inc = L.filter(x => x.amount > 0).reduce((t, x) => t + Number(x.amount), 0), exp = L.filter(x => x.amount < 0).reduce((t, x) => t - Number(x.amount), 0);
+  const unpaid = unpaidPurchases();
+  const tabs = { all: ['全部', L], manual: ['手動增加', L.filter(x => x.kind !== 'purchase')], purchase: ['活動增加', L.filter(x => x.kind === 'purchase')], unpaid: ['未扣款', unpaid] };
+  const tab = tabs[state.moneyTab] ? state.moneyTab : 'all';
+  const signed = n => `<b class="${n < 0 ? 'neg' : 'pos'}">${n < 0 ? '－' : '＋'}${money(Math.abs(n))}</b>`;
+  const entryRows = rows => rows.length ? `<div class="table-wrap"><table class="list ledger"><thead><tr><th>日期</th><th>項目</th><th>金額</th><th>來源</th><th>記錄者</th><th>備註</th><th></th></tr></thead><tbody>
+    ${rows.map(x => { const p = x.purchase_id && byId('purchases', x.purchase_id);
+      return `<tr><td class="nowrap" data-label="日期">${fmtDateY(x.date)}</td>
+        <td data-label="項目">${p ? `<a href="#/activity/${p.activity_id}">${esc(x.title)}</a>` : esc(x.title)}</td>
+        <td class="nowrap" data-label="金額">${signed(Number(x.amount))}</td>
+        <td data-label="來源"><span class="tag ${x.kind === 'purchase' ? 't-act' : 't-man'}">${x.kind === 'purchase' ? '活動' : '手動'}</span>${x.kind === 'purchase' && p && Number(p.amount) !== -Number(x.amount) ? '<small class="warn" title="購買紀錄的金額後來改過了">金額已變更</small>' : ''}</td>
+        <td data-label="記錄者">${esc(x.created_by || '')}</td><td data-label="備註" class="note">${esc(x.note || '')}</td>
+        <td class="ops"><button class="btn small" data-act="ledgerEdit" data-id="${x.id}">編輯</button></td></tr>`; }).join('')}
+    </tbody></table></div>` : empty('還沒有紀錄');
+  const unpaidHTML = () => {
+    if (!unpaid.length) return empty('全部都記帳了 🎉');
+    const byAct = new Map(); unpaid.forEach(p => { if (!byAct.has(p.activity_id)) byAct.set(p.activity_id, []); byAct.get(p.activity_id).push(p); });
+    return [...byAct].map(([aid, ps]) => { const a = byId('activities', aid), g = a && byId('games', a.game_id);
+      return `<section class="block unpaid-act"><div class="block-head"><h3><small class="muted">${esc(g?.name || '')} ›</small> <a href="#/activity/${aid}">${esc(a?.name || '')}</a></h3>
+        <button class="btn small" data-act="ledgerPayAct" data-aid="${aid}">這個活動全部記帳（${money(ps.reduce((t, p) => t + Number(p.amount), 0))}）</button></div>
+        <div class="table-wrap"><table class="list ledger"><thead><tr><th>品項</th><th>購買者</th><th>狀態</th><th>金額</th><th></th></tr></thead><tbody>
+        ${ps.map(p => `<tr><td data-label="品項">${esc(p.item || '未填品項')}</td><td data-label="購買者">${esc(p.buyer || '')}</td><td data-label="狀態">${esc(p.status)}</td>
+          <td class="nowrap" data-label="金額">${money(p.amount)}</td><td class="ops"><button class="btn small primary" data-act="ledgerPay" data-pid="${p.id}">記帳</button></td></tr>`).join('')}
+        </tbody></table></div></section>`; }).join('');
+  };
+  app.innerHTML = topbar([{ text: '金錢' }]) + `<main class="page">
+    <section class="balance-card">
+      <div class="bal"><span>目前餘額</span><b class="${bal < 0 ? 'neg' : ''}">${money(bal) || 'NT$ 0'}</b></div>
+      <div class="bal-sub"><span>存入 ${money(inc) || 'NT$ 0'}</span><span>支出 ${money(exp) || 'NT$ 0'}</span>${unpaid.length ? `<span class="warn">還有 ${unpaid.length} 筆未扣款</span>` : ''}</div>
+      <div class="bal-btns"><button class="btn primary" data-act="ledgerAdd" data-sign="+">＋ 存入</button><button class="btn" data-act="ledgerAdd" data-sign="-">－ 支出</button></div>
+    </section>
+    <div class="tabs">${Object.entries(tabs).map(([k, [t, rows]]) => `<button class="tab ${k === tab ? 'on' : ''}" data-act="moneyTab" data-tab="${k}">${t} <small>${rows.length}</small></button>`).join('')}</div>
+    ${tab === 'unpaid' ? `<p class="muted small">只列「成功」「已交貨」而且有填金額、還沒記帳的購買紀錄。按「記帳」就會從餘額扣掉。</p>${unpaidHTML()}` : `<section class="block">${entryRows(tabs[tab][1])}</section>`}
+  </main>`;
+}
+async function payPurchases(ps) {
+  ps = ps.filter(Boolean); if (!ps.length) return;
+  const sum = ps.reduce((t, p) => t + Number(p.amount), 0);
+  if (ps.length > 1 && !(await confirmBox(`要把 ${ps.length} 筆記帳，共扣 ${money(sum)} 嗎？`, '記帳', '取消'))) return;
+  const rows = ps.map(p => ({ kind: 'purchase', amount: -Number(p.amount), title: purchaseTitle(p), date: todayStr(), purchase_id: p.id, note: '', created_by: me.code }));
+  try { await act(ps.length > 1 ? `記帳：${ps.length} 筆，共 ${money(sum)}` : `記帳：${rows[0].title} ${money(sum)}`, () => db.insertMany('ledger', rows)); toast(`已記帳，扣 ${money(sum)}`); } catch (e) {}
+  reload();
+}
+function ledgerForm(x, sign) {
+  const v = x || { amount: '', title: '', date: todayStr(), note: '' };
+  const s = x ? (Number(x.amount) < 0 ? -1 : 1) : sign;
+  openModal({
+    title: x ? '編輯收支' : (s > 0 ? '存入' : '支出'),
+    body: `<div class="form-grid">
+      <label>類型<select name="sign"><option value="1" ${s > 0 ? 'selected' : ''}>存入（＋）</option><option value="-1" ${s < 0 ? 'selected' : ''}>支出（－）</option></select></label>
+      <label>金額<input name="amount" type="number" min="0" step="1" inputmode="numeric" required value="${v.amount !== '' ? Math.abs(Number(v.amount)) : ''}"></label>
+      <label class="full">項目<input name="title" required value="${esc(v.title)}" placeholder="例如：大家先湊的錢、國際運費"></label>
+      <label>日期<input name="date" type="date" value="${esc(v.date || todayStr())}"></label>
+      <label class="full">備註<input name="note" value="${esc(v.note || '')}"></label>
+      ${x?.kind === 'purchase' ? '<p class="muted small full">這筆是從購買紀錄記帳的；刪除後，那筆購買紀錄會回到「未扣款」。</p>' : ''}
+    </div>`,
+    onDelete: x ? () => act(`刪除收支：${x.title}`, () => db.remove('ledger', x.id)) : null,
+    async onSave(f) {
+      const g = k => f.elements.namedItem(k).value;
+      const amount = Number(g('sign')) * Math.abs(Number(g('amount')));
+      const row = { amount, title: g('title').trim(), date: g('date') || todayStr(), note: g('note').trim() };
+      if (x) await act(`修改收支：${row.title}`, () => db.update('ledger', x.id, row));
+      else await act(`新增收支：${row.title} ${amount < 0 ? '－' : '＋'}${money(Math.abs(amount))}`, () => db.insert('ledger', { ...row, kind: 'manual', created_by: me.code }));
+    }
+  });
+}
+
+/* ---------------- 每週備份提醒（只給指定的人） ---------------- */
+function backupBanner() {
+  if (!me || isVenue() || state.backupDismissed || me.code !== getSetting('backup_user', '001')) return '';
+  const last = getSetting('last_backup', '');
+  const days = last ? Math.floor((new Date(todayStr()) - new Date(last)) / 86400000) : null;
+  if (days !== null && days < 7) return '';
+  return `<div class="backup-banner">📦 ${days === null ? '還沒有備份過' : `已經 ${days} 天沒備份了（上次 ${fmtDateY(last)}）`}，建議下載一份 Excel 備份。
+    <button class="btn small primary" data-act="exportExcel">下載備份</button><button class="btn small" data-act="dismissBackup">稍後</button></div>`;
 }
 
 /* ---------------- 遊戲攻略 ---------------- */
@@ -696,12 +834,14 @@ function rowHTML(p, opt = {}) {
   const agent = p.agent ? (p.agent_url ? `<a href="${esc(safeUrl(p.agent_url))}" target="_blank" rel="noopener">${esc(p.agent)} ↗</a>` : esc(p.agent)) : '<span class="muted">—</span>';
   const amt = !hasAmt ? '<span class="muted">—</span>'
     : p.amount_note ? `<span class="amt" data-act="amt" tabindex="0">${money(p.amount)} <i>ⓘ</i><span class="tip">${esc(p.amount_note)}</span></span>` : money(p.amount);
-  return `<tr class="prow ${COUNTED.includes(p.status) ? '' : 'not-counted'}" data-pid="${p.id}">
+  const actRow = opt.actCol ? byId('activities', p.activity_id) : null;
+  return `<tr class="prow ${COUNTED.includes(p.status) ? '' : 'not-counted'} ${state.openRows.has(p.id) ? 'open' : ''}" data-pid="${p.id}">
+    ${opt.actCol ? `<td data-label="活動" class="act-cell"><a href="#/activity/${p.activity_id}">${esc(actRow?.name || '')}</a></td>` : ''}
     <td data-label="狀態"><select class="status s-${c}" data-change="status" data-id="${p.id}" aria-label="狀態">${STATUSES.map(s => `<option ${s === p.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
     <td data-label="類型">${esc(p.trade_type || '—')}</td>
     <td data-label="購買者">${esc(p.buyer || '—')}</td>
     <td data-label="代購商">${agent}</td>
-    <td data-label="品項" class="item">${esc(p.item || '—')}</td>
+    <td data-label="品項" class="item"><span>${esc(p.item || '—')}<button class="exp" data-act="expRow" data-id="${p.id}" aria-label="展開詳情">${state.openRows.has(p.id) ? '▼' : '▶'}</button></span></td>
     <td data-label="金額">${amt}</td>
     <td data-label="付款時間"><span class="pay-cell">${p.pay_date ? fmtDateY(p.pay_date) : ''}<button class="paidbtn ${p.paid ? 'on' : ''}" data-act="togglePaid" data-id="${p.id}" title="點一下切換">${p.paid ? '已付' : '未付'}</button></span></td>
     <td data-label="預計交貨">${p.delivery_date ? fmtDateY(p.delivery_date) : p.delivery_month ? monthText(p.delivery_month) : '—'}</td>
@@ -784,7 +924,14 @@ async function renderSettings() {
     </section>
     <section class="block">
       <div class="block-head"><h3>資料備份</h3><button class="btn small" data-act="exportExcel">匯出 Excel</button></div>
-      <p class="muted small">把全部遊戲、活動、購買紀錄、提醒下載成 Excel 檔備份。圖片會以網址記錄。</p>
+      <p class="muted small">把全部遊戲、活動、購買紀錄、提醒、收支下載成 Excel 檔備份。圖片會以網址記錄。</p>
+      <label class="setting-row">每週備份提醒給
+        <select data-change="backupUser">${members.map(m => `<option value="${esc(m.code)}" ${m.code === getSetting('backup_user', '001') ? 'selected' : ''}>${esc(m.code)} ${esc(m.name)}</option>`).join('')}</select>
+        <small class="muted">上次備份：${getSetting('last_backup', '') ? fmtDateY(getSetting('last_backup', '')) : '還沒有'}</small></label>
+      <p class="muted small">這個人打開網站時，如果超過 7 天沒下載備份，會跳出提醒。</p>
+      ${USE_CLOUD ? `<div class="cloud-bk"><b>雲端自動備份</b> <small class="muted">（每週一凌晨自動存一份，保留最近 8 份）</small>
+        ${state.cloudBackups ? (state.cloudBackups.length ? `<ul>${state.cloudBackups.map(b => `<li>${fmtTime(b.created_at)} <button class="btn small" data-act="dlCloudBackup" data-id="${b.id}">下載 Excel</button></li>`).join('')}</ul>` : '<p class="muted small">還沒有雲端備份</p>')
+          : '<button class="btn small" data-act="loadCloudBackups">查看雲端備份</button>'}</div>` : ''}
     </section>
     ${USE_CLOUD ? `<section class="block">
       <div class="block-head"><h3>圖片空間</h3><button class="btn small" data-act="cleanImages">清理沒用到的圖片</button></div>
@@ -1392,11 +1539,40 @@ const H = {
   venueOn: () => openVenueDialog(),
   async venueOff() { await setVenue(false); },
   async importExcel() {
-    try { await loadScript('excel.js?v=9'); openImport(); } catch (e) { toast(e.message, true); }
+    try { await loadScript('excel.js?v=10'); openImport(); } catch (e) { toast(e.message, true); }
   },
   async exportExcel() {
-    try { await loadScript('excel.js?v=9'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); }
+    try { await loadScript('excel.js?v=10'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); return; }
+    if (isVenue()) return;
+    state.backupDismissed = true;
+    try { await setSetting('last_backup', todayStr(), '下載 Excel 備份'); } catch (e) {}
+    reload();
   },
+  dismissBackup() { state.backupDismissed = true; render(); },
+  async loadCloudBackups(t) {
+    t.disabled = true; t.textContent = '讀取中…';
+    try { state.cloudBackups = await db.listCols('backups', 'id, created_at'); } catch (e) { state.cloudBackups = []; toast('讀不到雲端備份：' + e.message, true); }
+    renderSettings();
+  },
+  async dlCloudBackup(t) {
+    try {
+      toast('下載中…');
+      const row = await db.get('backups', +t.dataset.id);
+      await loadScript('excel.js?v=10'); await exportAll(row.data, row.created_at.slice(0, 10).replace(/-/g, ''));
+    } catch (e) { toast('下載失敗：' + e.message, true); }
+  },
+  expRow(t) {
+    const id = +t.dataset.id, tr = t.closest('tr');
+    state.openRows.has(id) ? state.openRows.delete(id) : state.openRows.add(id);
+    tr.classList.toggle('open', state.openRows.has(id)); t.textContent = state.openRows.has(id) ? '▼' : '▶';
+  },
+  allFilter(t) { state.allFilter = t.dataset.f; render(); },
+  openMenu: () => openMenu(),
+  moneyTab(t) { state.moneyTab = t.dataset.tab; render(); },
+  ledgerAdd: t => ledgerForm(null, t.dataset.sign === '+' ? 1 : -1),
+  ledgerEdit: t => ledgerForm(byId('ledger', +t.dataset.id)),
+  async ledgerPay(t) { await payPurchases([byId('purchases', +t.dataset.pid)]); },
+  async ledgerPayAct(t) { await payPurchases(unpaidPurchases().filter(p => p.activity_id === +t.dataset.aid)); },
   async cleanImages(t) {
     t.disabled = true; t.textContent = '檢查中…';
     try {
@@ -1518,6 +1694,10 @@ const C = {
     reload();
   },
   sortMode(el) { state.sortMode = el.value; store.set('ctd_sort2', el.value); render(); },
+  async backupUser(el) {
+    try { await setSetting('backup_user', el.value, `備份提醒對象改為 ${el.value}`); toast('已儲存'); } catch (e) {}
+    reload();
+  },
   filter(el) { state.filter[el.dataset.key] = el.value; render(); }
 };
 
@@ -1573,7 +1753,7 @@ async function addImageFiles(field, files) {
 
 // 展場模式中不能用的按鈕
 const VENUE_BLOCK = new Set(['addGame', 'addActivity', 'editItem', 'delItem', 'move', 'toggleEdit', 'saveAct', 'rmImg', 'addRem',
-  'addPurchase', 'setDone', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addGuide', 'editGuide', 'addCat', 'editCat', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages']);
+  'addPurchase', 'setDone', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addGuide', 'editGuide', 'addCat', 'editCat', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages', 'ledgerAdd', 'ledgerEdit', 'ledgerPay', 'ledgerPayAct']);
 
 /* ---------------- 事件綁定 ---------------- */
 app.addEventListener('click', e => {
@@ -1693,7 +1873,7 @@ document.addEventListener('keydown', e => {
 /* ---------------- 啟動 ---------------- */
 (async function init() {
   // 讓網頁可以離線打開（只在正式網址上啟用）
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
   try { db = USE_CLOUD ? await makeCloudDB() : makeLocalDB(); }
   catch (e) { return showError(e); }
   route();

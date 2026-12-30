@@ -13,8 +13,8 @@ const LIB = {
   sortable: 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js',
   xlsx: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'
 };
-const DATA_TABLES = ['members', 'games', 'activities', 'reminders', 'purchases', 'app_settings', 'guide_categories', 'guides'];
-const OPTIONAL_TABLES = new Set(['app_settings', 'guide_categories', 'guides']);   // 讀不到也不影響主要功能
+const DATA_TABLES = ['members', 'games', 'activities', 'reminders', 'purchases', 'app_settings', 'guide_categories', 'guides', 'ledger'];
+const OPTIONAL_TABLES = new Set(['app_settings', 'guide_categories', 'guides', 'ledger']);   // 讀不到也不影響主要功能
 const LOG_KEEP = 100;                 // 修改紀錄只保留最近 100 筆
 const CACHE_KEY = USE_CLOUD ? 'ctd_cache_v1' : 'ctd_cache_demo';
 
@@ -85,6 +85,8 @@ function makeLocalDB() {
     async insertMany(table, rows) { const out = rows.map(r => ins(table, r)); save(); return out; },
     async update(table, id, patch) { const r = data[table].find(x => x.id === id); if (r) Object.assign(r, patch); save(); return { ...r }; },
     async remove(table, id) { cascade(table, id); data[table] = data[table].filter(x => x.id !== id); save(); },
+    async listCols(table) { return [...(data[table] || [])].reverse(); },
+    async get(table, id) { return (data[table] || []).find(x => x.id === id); },
     async trimLogs() {},
     async upload(file) { return blobToDataURL(await compressImage(file, 800, 0.7)); },
     async removeFiles() {},
@@ -117,6 +119,9 @@ async function makeCloudDB() {
       return out;
     },
     async update(table, id, patch) { return chk(await sb.from(table).update(patch).eq('id', id).select().single()); },
+    // 只拿部分欄位（例如雲端備份清單只要日期，不要整包資料）
+    async listCols(table, cols) { return chk(await sb.from(table).select(cols).order('id', { ascending: false })); },
+    async get(table, id) { return chk(await sb.from(table).select('*').eq('id', id).single()); },
     async remove(table, id) { chk(await sb.from(table).delete().eq('id', id)); },
     // 只留最近 100 筆修改紀錄
     async trimLogs() {

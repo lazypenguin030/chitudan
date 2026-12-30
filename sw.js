@@ -1,15 +1,16 @@
 /* =========================================================
    吃土單查詢：讓網頁可以離線打開（Service Worker）
    - 網頁本體：先試網路（最多等 3 秒），連不上就用存好的
+     每次都向 GitHub 確認有沒有新版（不用瀏覽器暫存），所以一般重新整理就會拿到新版
    - 程式庫：存一次就一直用
    - 圖片：看過就存起來，之後直接用存好的
    改版時把 VERSION 改掉，舊的存檔就會自動清掉
    ========================================================= */
-const VERSION = 'v5-3';
+const VERSION = 'v6-1';
 const SHELL_CACHE = `shell-${VERSION}`;
 const LIB_CACHE = 'libs-v1';
 const IMG_CACHE = 'images-v1';
-const SHELL = ['./', './index.html', './style.css', './config.js', './data.js', './app.js', './excel.js'];
+const SHELL = ['./', './index.html', './style.css', './config.js', './data.js', './app.js', './excel.js', './manifest.json', './icon-192.png'];
 const LIBS = [
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js',
   'https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js'
@@ -47,7 +48,9 @@ self.addEventListener('fetch', e => {
     e.respondWith((async () => {
       const cache = await caches.open(SHELL_CACHE);
       try {
-        const res = await withTimeout(fetch(req), 3000);
+        // no-cache：一定問伺服器有沒有新版（打開網頁的請求不能直接改設定，所以用網址重新發一次）
+        const fresh = req.mode === 'navigate' ? new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }) : new Request(req, { cache: 'no-cache' });
+        const res = await withTimeout(fetch(fresh), 3000);
         if (res.ok) cache.put(req, res.clone());
         return res;
       } catch (err) {
