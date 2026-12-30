@@ -483,7 +483,7 @@ h3.fold:hover { color: var(--accent); }
 .all-filter .chip { cursor: pointer; font: inherit; font-size: 14px; }
 .all-filter .chip.on { border-color: var(--ink); background: var(--ink); color: #fff; }
 .all-filter .chip.on small { color: #ddd; }
-.alltable { min-width: 1180px; }
+@media (min-width: 701px) { .alltable { min-width: 1180px; } }   /* 只有電腦版要這麼寬；手機版是卡片 */
 .act-cell a { font-weight: 700; color: var(--accent); text-decoration: none; }
 
 /* ---- 手機版：購買詳情收合 ---- */
@@ -528,3 +528,31 @@ h3.fold:hover { color: var(--accent); }
 .cloud-bk ul { list-style: none; padding: 0; margin: 6px 0 0; }
 .cloud-bk li { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
 .brand-row { align-items: center; }
+
+/* ---- 金錢：每個人的帳戶 ---- */
+.balance-card { flex-direction: column; align-items: stretch; }
+.pcards { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.pcard { flex: none; min-width: 120px; text-align: left; border: 1.5px solid var(--line); border-radius: 10px; background: #fff; padding: 8px 12px; cursor: pointer; font: inherit; display: flex; flex-direction: column; gap: 2px; }
+.pcard span { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.pcard b { font-size: 20px; white-space: nowrap; }
+.pcard small { font-size: 11px; }
+.pcard.on { border: 2px solid var(--ink); background: var(--accent-soft); }
+.bal-btns { flex-wrap: wrap; align-items: center; }
+.pb-title { margin: 4px 0 8px; }
+.scroll-tabs { overflow-x: auto; flex-wrap: nowrap; }
+.scroll-tabs .tab { white-space: nowrap; flex: none; }
+.pick-people .pp-list { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0; }
+.pick-people .pp-list label { display: flex; align-items: center; gap: 6px; font-size: 16px; }
+.pick-people h3 { margin: 0 0 4px; }
+.pp-edit { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.pp-row { display: flex; gap: 8px; }
+.pp-row input { flex: 1; }
+.pp-new { display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 700px) {
+  .tab { padding: 8px 12px; font-size: 15px; white-space: nowrap; }
+  .tabs { overflow-x: auto; }
+  .pcard { min-width: 104px; padding: 6px 10px; }
+  .pcard b { font-size: 17px; }
+  .balance-card .bal-btns .btn { padding: 6px 10px; }
+}
+@media (max-width: 700px) { .list.ledger td:empty { display: none; } }

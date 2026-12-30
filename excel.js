@@ -350,7 +350,7 @@ async function exportAll(snap, tag) {
   toast('準備匯出中…');
   await loadScript(LIB.xlsx);
   if (!snap && !isVenue()) { try { await fetchAll(); } catch (e) {} }
-  const D = { members: [], games: [], activities: [], reminders: [], purchases: [], guide_categories: [], guides: [], ledger: [], ...(snap || state.data) };
+  const D = { members: [], games: [], activities: [], reminders: [], purchases: [], guide_categories: [], guides: [], ledger: [], ledger_people: [], ...(snap || state.data) };
   const gName = id => D.games.find(g => g.id === id)?.name || '';
   const actOf = id => D.activities.find(a => a.id === id);
   const gSort = id => D.games.find(g => g.id === id)?.sort ?? 0;
@@ -375,9 +375,12 @@ async function exportAll(snap, tag) {
   XLSX.utils.book_append_sheet(wb, sheet((D.guides || []).flatMap(x => (x.battles || []).map((b, i) => ({ '遊戲': gName(x.game_id), '分類': catName(x.category_id),
     '關卡': x.title, '推薦戰力': x.power, '限制等級': x.level, '戰鬥': b.name || (x.battles.length > 1 ? `Battle ${i + 1}` : ''),
     '內容': b.content, '截圖網址': (b.images || []).join('\n') }))), [12, 12, 26, 10, 8, 18, 50, 40]), '遊戲攻略');
-  XLSX.utils.book_append_sheet(wb, sheet([...(D.ledger || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id).map(x => ({ '日期': x.date, '項目': x.title,
+  const who = id => id ? ((D.ledger_people || []).find(p => p.id === id)?.name || '（已刪除）') : '未指定';
+  const bal = id => (D.ledger || []).filter(x => (x.person_id || null) === id).reduce((t, x) => t + (Number(x.amount) || 0), 0);
+  XLSX.utils.book_append_sheet(wb, sheet([...(D.ledger || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id).map(x => ({ '日期': x.date, '誰': who(x.person_id), '項目': x.title,
     '金額': Number(x.amount), '來源': x.kind === 'purchase' ? '活動' : '手動', '記錄者': x.created_by, '備註': x.note }))
-    .concat([{ '日期': '', '項目': '目前餘額', '金額': (D.ledger || []).reduce((t, x) => t + (Number(x.amount) || 0), 0) }]), [12, 40, 10, 6, 8, 30]), '金錢');
+    .concat([{}], (D.ledger_people || []).map(p => ({ '日期': '', '誰': p.name, '項目': '目前餘額', '金額': bal(p.id) })),
+      (D.ledger || []).some(x => !x.person_id) ? [{ '日期': '', '誰': '未指定', '項目': '目前餘額', '金額': bal(null) }] : []), [12, 10, 40, 10, 6, 8, 30]), '金錢');
   XLSX.writeFile(wb, snap ? `吃土單雲端備份_${tag}.xlsx` : `吃土單備份_${todayStr().replace(/-/g, '')}.xlsx`);
   toast('已下載備份檔');
 }

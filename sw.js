@@ -6,7 +6,7 @@
    - 圖片：看過就存起來，之後直接用存好的
    改版時把 VERSION 改掉，舊的存檔就會自動清掉
    ========================================================= */
-const VERSION = 'v6-1';
+const VERSION = 'v6-2';
 const SHELL_CACHE = `shell-${VERSION}`;
 const LIB_CACHE = 'libs-v1';
 const IMG_CACHE = 'images-v1';

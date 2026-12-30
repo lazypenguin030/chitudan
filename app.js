@@ -52,7 +52,7 @@ const preorderText = p => { if (!p) return '—'; const [y, m] = p.split('-'); r
 
 /* ---------------- 程式狀態 ---------------- */
 const state = {
-  data: { members: [], games: [], activities: [], reminders: [], purchases: [], app_settings: [], guide_categories: [], guides: [], ledger: [] },
+  data: { members: [], games: [], activities: [], reminders: [], purchases: [], app_settings: [], guide_categories: [], guides: [], ledger: [], ledger_people: [] },
   guideQ: '',             // 攻略搜尋文字
   openRows: new Set(),    // 手機版展開詳情的購買紀錄
   allFilter: 'all',       // 全部吃土單：全部／已完成／未完成／殘念
@@ -372,7 +372,7 @@ function openMenu() {
     <div class="drawer-head"><b>吃土單查詢</b><button class="x" data-close aria-label="關閉">×</button></div>
     <a href="#/" class="d-link">🏠 主頁</a>
     <a href="#/reminders" class="d-link">🔔 全部提醒</a>
-    <a href="#/money" class="d-link">💰 金錢 <small class="${ledgerBalance() < 0 ? 'neg' : ''}">${money(ledgerBalance())}</small></a>
+    <a href="#/money" class="d-link">💰 金錢</a>
     <a href="#/settings" class="d-link">⚙ 設定</a>
     <div class="d-title">遊戲</div>
     ${games.map(g => {
@@ -387,79 +387,184 @@ function openMenu() {
   el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]') || e.target.closest('a')) close(); });
 }
 
-/* ---------------- 金錢（大家共用一個餘額） ---------------- */
-const ledgerBalance = () => (state.data.ledger || []).reduce((t, x) => t + (Number(x.amount) || 0), 0);
+/* ---------------- 金錢（每個人各有自己的帳戶） ---------------- */
+const people = () => [...(state.data.ledger_people || [])].sort((a, b) => (a.sort || 0) - (b.sort || 0) || a.id - b.id);
+const personName = id => id ? (byId('ledger_people', id)?.name || '（已刪除的人）') : '未指定';
+const sumAmt = rows => rows.reduce((t, x) => t + (Number(x.amount) || 0), 0);
+const ledgerBalance = pid => sumAmt((state.data.ledger || []).filter(x => pid === undefined || (x.person_id || null) === pid));
 const purchaseTitle = p => { const a = byId('activities', p.activity_id), g = a && byId('games', a.game_id); return [g?.name, a?.name, p.item || '未填品項'].filter(Boolean).join('／'); };
 // 還沒記帳的購買紀錄：只算「成功」「已交貨」，而且有填金額
 function unpaidPurchases() {
   const done = new Set((state.data.ledger || []).map(x => x.purchase_id).filter(Boolean));
   return state.data.purchases.filter(p => COUNTED.includes(p.status) && !done.has(p.id) && p.amount !== null && p.amount !== undefined && p.amount !== '');
 }
+// 購買者名字 → 帳戶（可以是「律、小明」這種好幾個人）；全部都對得上才算
+function matchBuyer(buyer) {
+  const names = String(buyer || '').split(/[、,，/／&＆+＋\s]+/).map(s => s.trim()).filter(Boolean);
+  if (!names.length) return null;
+  const ids = names.map(n => people().find(x => x.name === n)?.id);
+  return ids.every(Boolean) ? [...new Set(ids)] : null;
+}
+const money0 = n => money(n) || 'NT$ 0';
+const signed = n => `<b class="${n < 0 ? 'neg' : 'pos'}">${n < 0 ? '－' : '＋'}${money0(Math.abs(n))}</b>`;
+
 function renderMoney() {
-  const L = [...(state.data.ledger || [])].sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.id - a.id);
-  const bal = ledgerBalance(), inc = L.filter(x => x.amount > 0).reduce((t, x) => t + Number(x.amount), 0), exp = L.filter(x => x.amount < 0).reduce((t, x) => t - Number(x.amount), 0);
+  const P = people(), all = state.data.ledger || [];
+  const hasNoOwner = all.some(x => !x.person_id);
+  // 選的人：數字＝某一個人；null＝未指定；沒選或那個人被刪了 → 第一個人
+  let sel = state.moneyPerson;
+  if (!(sel === null && hasNoOwner) && !P.some(p => p.id === sel)) sel = P[0]?.id ?? (hasNoOwner ? null : undefined);
+  state.moneyPerson = sel;
+  const mine = sel === undefined ? all : all.filter(x => (x.person_id || null) === sel);
+  const L = [...mine].sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.id - a.id);
   const unpaid = unpaidPurchases();
   const tabs = { all: ['全部', L], manual: ['手動增加', L.filter(x => x.kind !== 'purchase')], purchase: ['活動增加', L.filter(x => x.kind === 'purchase')], unpaid: ['未扣款', unpaid] };
   const tab = tabs[state.moneyTab] ? state.moneyTab : 'all';
-  const signed = n => `<b class="${n < 0 ? 'neg' : 'pos'}">${n < 0 ? '－' : '＋'}${money(Math.abs(n))}</b>`;
-  const entryRows = rows => rows.length ? `<div class="table-wrap"><table class="list ledger"><thead><tr><th>日期</th><th>項目</th><th>金額</th><th>來源</th><th>記錄者</th><th>備註</th><th></th></tr></thead><tbody>
-    ${rows.map(x => { const p = x.purchase_id && byId('purchases', x.purchase_id);
-      return `<tr><td class="nowrap" data-label="日期">${fmtDateY(x.date)}</td>
-        <td data-label="項目">${p ? `<a href="#/activity/${p.activity_id}">${esc(x.title)}</a>` : esc(x.title)}</td>
-        <td class="nowrap" data-label="金額">${signed(Number(x.amount))}</td>
-        <td data-label="來源"><span class="tag ${x.kind === 'purchase' ? 't-act' : 't-man'}">${x.kind === 'purchase' ? '活動' : '手動'}</span>${x.kind === 'purchase' && p && Number(p.amount) !== -Number(x.amount) ? '<small class="warn" title="購買紀錄的金額後來改過了">金額已變更</small>' : ''}</td>
-        <td data-label="記錄者">${esc(x.created_by || '')}</td><td data-label="備註" class="note">${esc(x.note || '')}</td>
-        <td class="ops"><button class="btn small" data-act="ledgerEdit" data-id="${x.id}">編輯</button></td></tr>`; }).join('')}
-    </tbody></table></div>` : empty('還沒有紀錄');
+  const card = (key, name, bal, on) => `<button class="pcard ${on ? 'on' : ''}" data-act="moneyPerson" data-p="${key}"><span>${esc(name)}</span><b class="${bal < 0 ? 'neg' : ''}">${money0(bal)}</b>${bal < 0 ? '<small class="neg">欠款</small>' : ''}</button>`;
+
+  // 明細：選了某個人時，像存摺一樣有「餘額」欄（由舊到新）
+  const passbook = rows => {
+    const asc = [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.id - b.id);
+    let run = 0; const bal = new Map(asc.map(x => [x.id, run += Number(x.amount) || 0]));
+    return rows.length ? `<div class="table-wrap"><table class="list ledger"><thead><tr><th>日期</th>${sel === undefined ? '<th>誰</th>' : ''}<th>項目</th><th>存入</th><th>扣款</th>${sel !== undefined ? '<th>餘額</th>' : ''}<th>來源</th><th>備註</th><th></th></tr></thead><tbody>
+      ${(sel !== undefined ? asc : rows).map(x => { const p = x.purchase_id && byId('purchases', x.purchase_id), n = Number(x.amount);
+        return `<tr><td class="nowrap" data-label="日期">${fmtDateY(x.date)}</td>
+          ${sel === undefined ? `<td data-label="誰"><b>${esc(personName(x.person_id))}</b></td>` : ''}
+          <td data-label="項目">${p ? `<a href="#/activity/${p.activity_id}">${esc(x.title)}</a>` : esc(x.title)}</td>
+          <td class="nowrap pos" data-label="存入">${n > 0 ? money(n) : ''}</td>
+          <td class="nowrap neg" data-label="扣款">${n < 0 ? money(-n) : ''}</td>
+          ${sel !== undefined ? `<td class="nowrap" data-label="餘額"><b class="${bal.get(x.id) < 0 ? 'neg' : ''}">${money0(bal.get(x.id))}</b></td>` : ''}
+          <td data-label="來源"><span class="tag ${x.kind === 'purchase' ? 't-act' : 't-man'}">${x.kind === 'purchase' ? '活動' : '手動'}</span>${x.kind === 'purchase' && p && !x.split_of && Number(p.amount) !== -n ? '<small class="warn" title="購買紀錄的金額後來改過了">金額已變更</small>' : ''}</td>
+          <td data-label="備註" class="note">${esc(x.note || '')}</td>
+          <td class="ops"><button class="btn small" data-act="ledgerEdit" data-id="${x.id}">編輯</button></td></tr>`; }).join('')}
+      </tbody></table></div>` : empty('還沒有紀錄');
+  };
   const unpaidHTML = () => {
     if (!unpaid.length) return empty('全部都記帳了 🎉');
     const byAct = new Map(); unpaid.forEach(p => { if (!byAct.has(p.activity_id)) byAct.set(p.activity_id, []); byAct.get(p.activity_id).push(p); });
     return [...byAct].map(([aid, ps]) => { const a = byId('activities', aid), g = a && byId('games', a.game_id);
       return `<section class="block unpaid-act"><div class="block-head"><h3><small class="muted">${esc(g?.name || '')} ›</small> <a href="#/activity/${aid}">${esc(a?.name || '')}</a></h3>
         <button class="btn small" data-act="ledgerPayAct" data-aid="${aid}">這個活動全部記帳（${money(ps.reduce((t, p) => t + Number(p.amount), 0))}）</button></div>
-        <div class="table-wrap"><table class="list ledger"><thead><tr><th>品項</th><th>購買者</th><th>狀態</th><th>金額</th><th></th></tr></thead><tbody>
-        ${ps.map(p => `<tr><td data-label="品項">${esc(p.item || '未填品項')}</td><td data-label="購買者">${esc(p.buyer || '')}</td><td data-label="狀態">${esc(p.status)}</td>
-          <td class="nowrap" data-label="金額">${money(p.amount)}</td><td class="ops"><button class="btn small primary" data-act="ledgerPay" data-pid="${p.id}">記帳</button></td></tr>`).join('')}
+        <div class="table-wrap"><table class="list ledger"><thead><tr><th>品項</th><th>購買者</th><th>扣誰</th><th>狀態</th><th>金額</th><th></th></tr></thead><tbody>
+        ${ps.map(p => { const m = matchBuyer(p.buyer);
+          return `<tr><td data-label="品項">${esc(p.item || '未填品項')}</td><td data-label="購買者">${esc(p.buyer || '—')}</td>
+          <td data-label="扣誰">${m ? esc(m.map(personName).join('、')) + (m.length > 1 ? '（平分）' : '') : '<span class="warn">按記帳時選</span>'}</td>
+          <td data-label="狀態">${esc(p.status)}</td><td class="nowrap" data-label="金額">${money(p.amount)}</td>
+          <td class="ops"><button class="btn small primary" data-act="ledgerPay" data-pid="${p.id}">記帳</button></td></tr>`; }).join('')}
         </tbody></table></div></section>`; }).join('');
   };
   app.innerHTML = topbar([{ text: '金錢' }]) + `<main class="page">
     <section class="balance-card">
-      <div class="bal"><span>目前餘額</span><b class="${bal < 0 ? 'neg' : ''}">${money(bal) || 'NT$ 0'}</b></div>
-      <div class="bal-sub"><span>存入 ${money(inc) || 'NT$ 0'}</span><span>支出 ${money(exp) || 'NT$ 0'}</span>${unpaid.length ? `<span class="warn">還有 ${unpaid.length} 筆未扣款</span>` : ''}</div>
-      <div class="bal-btns"><button class="btn primary" data-act="ledgerAdd" data-sign="+">＋ 存入</button><button class="btn" data-act="ledgerAdd" data-sign="-">－ 支出</button></div>
+      <div class="pcards">
+        ${P.map(x => card(x.id, x.name, ledgerBalance(x.id), sel === x.id)).join('')}
+        ${hasNoOwner ? card('none', '未指定', ledgerBalance(null), sel === null) : ''}
+      </div>
+      <div class="bal-btns">
+        <button class="btn primary" data-act="ledgerAdd" data-sign="+">＋ 存入</button><button class="btn" data-act="ledgerAdd" data-sign="-">－ 支出</button>
+        <button class="btn" data-act="managePeople">👥 管理人員</button>
+        ${unpaid.length ? `<span class="warn">還有 ${unpaid.length} 筆未扣款</span>` : ''}
+      </div>
+      ${!P.length ? '<p class="muted small">還沒有人。先按「👥 管理人員」新增要記帳的人（例如：律、小明）。</p>' : ''}
     </section>
-    <div class="tabs">${Object.entries(tabs).map(([k, [t, rows]]) => `<button class="tab ${k === tab ? 'on' : ''}" data-act="moneyTab" data-tab="${k}">${t} <small>${rows.length}</small></button>`).join('')}</div>
-    ${tab === 'unpaid' ? `<p class="muted small">只列「成功」「已交貨」而且有填金額、還沒記帳的購買紀錄。按「記帳」就會從餘額扣掉。</p>${unpaidHTML()}` : `<section class="block">${entryRows(tabs[tab][1])}</section>`}
+    <div class="tabs scroll-tabs">${Object.entries(tabs).map(([k, [t, rows]]) => `<button class="tab ${k === tab ? 'on' : ''}" data-act="moneyTab" data-tab="${k}">${t} <small>${rows.length}</small></button>`).join('')}</div>
+    ${tab === 'unpaid' ? `<p class="muted small">只列「成功」「已交貨」而且有填金額、還沒記帳的購買紀錄。按「記帳」會從購買者的帳戶扣錢；名字對不上時會讓你選要扣誰。</p>${unpaidHTML()}`
+      : `${sel !== undefined ? `<h3 class="pb-title">${esc(personName(sel))} 的明細</h3>` : ''}<section class="block">${passbook(tabs[tab][1])}</section>`}
   </main>`;
+}
+
+// 選要扣誰（購買者對不上時）：可以勾好幾個人，金額平分
+function choosePeople(p) {
+  return new Promise(resolve => {
+    const P = people();
+    const el = document.createElement('div'); el.className = 'overlay top';
+    el.innerHTML = `<div class="modal confirm pick-people" role="dialog">
+      <h3>要扣誰的錢？</h3>
+      <p class="muted small">${esc(purchaseTitle(p))}<br>購買者：${esc(p.buyer || '（沒填）')}｜金額 ${money(p.amount)}</p>
+      <div class="pp-list">${P.map(x => `<label><input type="checkbox" value="${x.id}"> ${esc(x.name)}</label>`).join('')}</div>
+      <p class="muted small pp-split"></p>
+      <div class="modal-foot"><button class="btn" data-skip>跳過這筆</button><span class="sp"></span><button class="btn primary" data-y disabled>記帳</button></div></div>`;
+    document.body.appendChild(el);
+    const ok = el.querySelector('[data-y]'), info = el.querySelector('.pp-split');
+    const picked = () => [...el.querySelectorAll('input:checked')].map(i => +i.value);
+    el.addEventListener('change', () => { const n = picked().length; ok.disabled = !n; info.textContent = n > 1 ? `${n} 個人平分，每人約 ${money(Math.round(Number(p.amount) / n))}` : ''; });
+    el.querySelector('[data-skip]').onclick = () => { el.remove(); resolve(null); };
+    ok.onclick = () => { const v = picked(); el.remove(); resolve(v); };
+  });
+}
+// 把金額平分給幾個人（除不盡的零頭算在第一個人）
+function splitRows(p, ids) {
+  const total = Number(p.amount), n = ids.length, each = Math.floor(total / n), first = total - each * (n - 1);
+  return ids.map((pid, i) => ({ kind: 'purchase', person_id: pid, amount: -(i === 0 ? first : each), title: purchaseTitle(p) + (n > 1 ? `（${n} 人平分）` : ''),
+    date: todayStr(), purchase_id: p.id, split_of: n > 1 ? total : null, note: '', created_by: me.code }));
 }
 async function payPurchases(ps) {
   ps = ps.filter(Boolean); if (!ps.length) return;
+  if (!people().length) { toast('請先按「👥 管理人員」新增要記帳的人', true); return; }
   const sum = ps.reduce((t, p) => t + Number(p.amount), 0);
-  if (ps.length > 1 && !(await confirmBox(`要把 ${ps.length} 筆記帳，共扣 ${money(sum)} 嗎？`, '記帳', '取消'))) return;
-  const rows = ps.map(p => ({ kind: 'purchase', amount: -Number(p.amount), title: purchaseTitle(p), date: todayStr(), purchase_id: p.id, note: '', created_by: me.code }));
-  try { await act(ps.length > 1 ? `記帳：${ps.length} 筆，共 ${money(sum)}` : `記帳：${rows[0].title} ${money(sum)}`, () => db.insertMany('ledger', rows)); toast(`已記帳，扣 ${money(sum)}`); } catch (e) {}
+  if (ps.length > 1 && !(await confirmBox(`要把 ${ps.length} 筆記帳，共 ${money(sum)} 嗎？名字對不上的會一筆一筆問你要扣誰。`, '記帳', '取消'))) return;
+  const rows = [];
+  for (const p of ps) {
+    const ids = matchBuyer(p.buyer) || await choosePeople(p);
+    if (ids && ids.length) rows.push(...splitRows(p, ids));
+  }
+  if (!rows.length) return;
+  const n = new Set(rows.map(r => r.purchase_id)).size, total = -sumAmt(rows);
+  try { await act(n > 1 ? `記帳：${n} 筆，共 ${money(total)}` : `記帳：${rows[0].title} ${money(total)}（${rows.map(r => personName(r.person_id)).join('、')}）`, () => db.insertMany('ledger', rows)); toast(`已記帳 ${n} 筆，共扣 ${money(total)}`); } catch (e) {}
   reload();
 }
 function ledgerForm(x, sign) {
-  const v = x || { amount: '', title: '', date: todayStr(), note: '' };
+  const P = people();
+  if (!x && !P.length) { toast('請先按「👥 管理人員」新增要記帳的人', true); return; }
+  const v = x || { amount: '', title: '', date: todayStr(), note: '', person_id: typeof state.moneyPerson === 'number' ? state.moneyPerson : null };
   const s = x ? (Number(x.amount) < 0 ? -1 : 1) : sign;
   openModal({
     title: x ? '編輯收支' : (s > 0 ? '存入' : '支出'),
     body: `<div class="form-grid">
+      <label>誰的錢<select name="person" required><option value="">請選擇</option>${P.map(p => `<option value="${p.id}" ${p.id === v.person_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
       <label>類型<select name="sign"><option value="1" ${s > 0 ? 'selected' : ''}>存入（＋）</option><option value="-1" ${s < 0 ? 'selected' : ''}>支出（－）</option></select></label>
       <label>金額<input name="amount" type="number" min="0" step="1" inputmode="numeric" required value="${v.amount !== '' ? Math.abs(Number(v.amount)) : ''}"></label>
-      <label class="full">項目<input name="title" required value="${esc(v.title)}" placeholder="例如：大家先湊的錢、國際運費"></label>
       <label>日期<input name="date" type="date" value="${esc(v.date || todayStr())}"></label>
+      <label class="full">項目<input name="title" required value="${esc(v.title)}" placeholder="${s > 0 ? '例如：交給管錢的人' : '例如：國際運費分攤'}"></label>
       <label class="full">備註<input name="note" value="${esc(v.note || '')}"></label>
-      ${x?.kind === 'purchase' ? '<p class="muted small full">這筆是從購買紀錄記帳的；刪除後，那筆購買紀錄會回到「未扣款」。</p>' : ''}
+      ${x?.kind === 'purchase' ? '<p class="muted small full">這筆是從購買紀錄記帳的；刪除後，那筆購買紀錄會回到「未扣款」（平分的要每個人的都刪掉）。</p>' : ''}
     </div>`,
-    onDelete: x ? () => act(`刪除收支：${x.title}`, () => db.remove('ledger', x.id)) : null,
+    onDelete: x ? () => act(`刪除收支：${personName(x.person_id)}／${x.title}`, () => db.remove('ledger', x.id)) : null,
     async onSave(f) {
       const g = k => f.elements.namedItem(k).value;
       const amount = Number(g('sign')) * Math.abs(Number(g('amount')));
-      const row = { amount, title: g('title').trim(), date: g('date') || todayStr(), note: g('note').trim() };
-      if (x) await act(`修改收支：${row.title}`, () => db.update('ledger', x.id, row));
-      else await act(`新增收支：${row.title} ${amount < 0 ? '－' : '＋'}${money(Math.abs(amount))}`, () => db.insert('ledger', { ...row, kind: 'manual', created_by: me.code }));
+      const row = { person_id: Number(g('person')) || null, amount, title: g('title').trim(), date: g('date') || todayStr(), note: g('note').trim() };
+      const who = personName(row.person_id);
+      if (x) await act(`修改收支：${who}／${row.title}`, () => db.update('ledger', x.id, row));
+      else await act(`新增收支：${who}／${row.title} ${amount < 0 ? '－' : '＋'}${money(Math.abs(amount))}`, () => db.insert('ledger', { ...row, kind: 'manual', created_by: me.code }));
+    }
+  });
+}
+// 管理要記帳的人：新增、改名、刪除
+function peopleForm() {
+  const P = people();
+  openModal({
+    title: '👥 管理人員',
+    body: `<p class="muted small">記帳時要選「誰的錢」。購買紀錄的「購買者」和這裡的名字一模一樣時，記帳會自動扣那個人。</p>
+      <div class="pp-edit">${P.map(p => `<div class="pp-row"><input name="p_${p.id}" value="${esc(p.name)}" required><button type="button" class="btn small danger" data-delp="${p.id}">刪除</button></div>`).join('')}</div>
+      <label class="pp-new">新增人（一行一個，可以一次加好幾個）<textarea name="newpeople" rows="3" placeholder="律&#10;小明"></textarea></label>`,
+    onMount: f => {
+      f.addEventListener('click', async e => {
+        const id = +e.target.dataset.delp; if (!id) return;
+        const n = (state.data.ledger || []).filter(x => x.person_id === id).length;
+        if (!(await confirmBox(n ? `「${byId('ledger_people', id).name}」有 ${n} 筆收支，刪除人之後這些會變成「未指定」。確定刪除嗎？` : `確定刪除「${byId('ledger_people', id).name}」嗎？`, '刪除', '取消', true))) return;
+        await act(`刪除記帳人員：${byId('ledger_people', id).name}`, () => db.remove('ledger_people', id));
+        e.target.closest('.pp-row').remove();
+      });
+    },
+    async onSave(f) {
+      for (const p of people()) {
+        const el = f.elements.namedItem('p_' + p.id); if (!el) continue;
+        const name = el.value.trim();
+        if (name && name !== p.name) await act(`記帳人員改名：${p.name} → ${name}`, () => db.update('ledger_people', p.id, { name }));
+      }
+      const names = f.elements.namedItem('newpeople').value.split('\n').map(s => s.trim()).filter(Boolean).filter(n => !people().some(p => p.name === n));
+      const base = people().length;
+      if (names.length) await act(`新增記帳人員：${names.join('、')}`, () => db.insertMany('ledger_people', names.map((name, i) => ({ name, sort: base + i + 1 }))));
     }
   });
 }
@@ -1539,10 +1644,10 @@ const H = {
   venueOn: () => openVenueDialog(),
   async venueOff() { await setVenue(false); },
   async importExcel() {
-    try { await loadScript('excel.js?v=10'); openImport(); } catch (e) { toast(e.message, true); }
+    try { await loadScript('excel.js?v=11'); openImport(); } catch (e) { toast(e.message, true); }
   },
   async exportExcel() {
-    try { await loadScript('excel.js?v=10'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); return; }
+    try { await loadScript('excel.js?v=11'); await exportAll(); } catch (e) { toast('匯出失敗：' + e.message, true); return; }
     if (isVenue()) return;
     state.backupDismissed = true;
     try { await setSetting('last_backup', todayStr(), '下載 Excel 備份'); } catch (e) {}
@@ -1558,7 +1663,7 @@ const H = {
     try {
       toast('下載中…');
       const row = await db.get('backups', +t.dataset.id);
-      await loadScript('excel.js?v=10'); await exportAll(row.data, row.created_at.slice(0, 10).replace(/-/g, ''));
+      await loadScript('excel.js?v=11'); await exportAll(row.data, row.created_at.slice(0, 10).replace(/-/g, ''));
     } catch (e) { toast('下載失敗：' + e.message, true); }
   },
   expRow(t) {
@@ -1569,6 +1674,8 @@ const H = {
   allFilter(t) { state.allFilter = t.dataset.f; render(); },
   openMenu: () => openMenu(),
   moneyTab(t) { state.moneyTab = t.dataset.tab; render(); },
+  moneyPerson(t) { const v = t.dataset.p; state.moneyPerson = v === 'none' ? null : +v; if (state.moneyTab === 'unpaid') state.moneyTab = 'all'; render(); },
+  managePeople: () => peopleForm(),
   ledgerAdd: t => ledgerForm(null, t.dataset.sign === '+' ? 1 : -1),
   ledgerEdit: t => ledgerForm(byId('ledger', +t.dataset.id)),
   async ledgerPay(t) { await payPurchases([byId('purchases', +t.dataset.pid)]); },
@@ -1753,7 +1860,7 @@ async function addImageFiles(field, files) {
 
 // 展場模式中不能用的按鈕
 const VENUE_BLOCK = new Set(['addGame', 'addActivity', 'editItem', 'delItem', 'move', 'toggleEdit', 'saveAct', 'rmImg', 'addRem',
-  'addPurchase', 'setDone', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addGuide', 'editGuide', 'addCat', 'editCat', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages', 'ledgerAdd', 'ledgerEdit', 'ledgerPay', 'ledgerPayAct']);
+  'addPurchase', 'setDone', 'editPurchase', 'copyPurchase', 'addGroup', 'delGroup', 'addGuide', 'editGuide', 'addCat', 'editCat', 'addMember', 'editMember', 'delMember', 'resetDemo', 'importExcel', 'cleanImages', 'ledgerAdd', 'ledgerEdit', 'ledgerPay', 'ledgerPayAct', 'managePeople']);
 
 /* ---------------- 事件綁定 ---------------- */
 app.addEventListener('click', e => {

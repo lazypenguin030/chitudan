@@ -13,8 +13,8 @@ const LIB = {
   sortable: 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js',
   xlsx: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'
 };
-const DATA_TABLES = ['members', 'games', 'activities', 'reminders', 'purchases', 'app_settings', 'guide_categories', 'guides', 'ledger'];
-const OPTIONAL_TABLES = new Set(['app_settings', 'guide_categories', 'guides', 'ledger']);   // 讀不到也不影響主要功能
+const DATA_TABLES = ['members', 'games', 'activities', 'reminders', 'purchases', 'app_settings', 'guide_categories', 'guides', 'ledger', 'ledger_people'];
+const OPTIONAL_TABLES = new Set(['app_settings', 'guide_categories', 'guides', 'ledger', 'ledger_people']);   // 讀不到也不影響主要功能
 const LOG_KEEP = 100;                 // 修改紀錄只保留最近 100 筆
 const CACHE_KEY = USE_CLOUD ? 'ctd_cache_v1' : 'ctd_cache_demo';
 
